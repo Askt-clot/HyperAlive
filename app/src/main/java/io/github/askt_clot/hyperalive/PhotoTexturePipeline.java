@@ -1,7 +1,3 @@
-/*
- * Design or implementation reference: OpenAlive (native/renderer.rs).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 import android.content.res.AssetManager;

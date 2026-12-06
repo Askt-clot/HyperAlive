@@ -4,8 +4,11 @@ import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Point;
 import android.net.Uri;
+import android.os.Bundle;
 import android.view.View;
+import android.view.WindowManager;
 
 import io.github.askt_clot.hyperalive.WallpaperPreviewProvider;
 
@@ -37,10 +40,8 @@ public final class WallpaperPreviewHook {
     private static final HookRegistrar XPOSED_REGISTRAR = HookUtils::hookMethod;
     private static final PreviewReader PROVIDER_PREVIEW_READER =
             (context, slot) -> readBitmap(context, providerUri(slot, null), 2);
-    private static final PreviewReader PROVIDER_FULLRES_READER =
-            (context, slot) -> readBitmap(context, providerUri(slot, null), 1);
-    private static final OwnershipChecker PROVIDER_OWNERSHIP_CHECKER =
-            (context, slot) -> checkOwnershipViaProvider(context, providerUri(slot, null));
+    private static final PreviewReader PROVIDER_FULLRES_READER = WallpaperPreviewHook::readApplyReference;
+    private static final OwnershipChecker PROVIDER_OWNERSHIP_CHECKER = WallpaperPreviewHook::checkOwnershipViaProvider;
 
     private static final int MAX_APPLY_INTENTS = 64;
     private static final AtomicLong NEXT_APPLY_GENERATION = new AtomicLong(0L);
@@ -158,8 +159,7 @@ public final class WallpaperPreviewHook {
                 XPOSED_REGISTRAR,
                 (context, slot) -> readBitmap(context,
                         providerUri(slot, WallpaperPreviewProvider.DISPLAY_PREVIEW_PATH), 2),
-                (context, slot) -> checkOwnershipViaProvider(context,
-                        providerUri(slot, WallpaperPreviewProvider.DISPLAY_PREVIEW_PATH)));
+                PROVIDER_OWNERSHIP_CHECKER);
     }
 
     public static void installThemeManager(
@@ -1080,12 +1080,32 @@ public final class WallpaperPreviewHook {
         return Uri.withAppendedPath(uri, slot);
     }
 
-    private static boolean checkOwnershipViaProvider(Context context, Uri uri) {
-        try (AssetFileDescriptor afd = context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
-            return afd != null;
+    private static boolean checkOwnershipViaProvider(Context context, String slot) {
+        try {
+            Bundle result = context.getContentResolver().call(WallpaperPreviewProvider.AUTHORITY,
+                    WallpaperPreviewProvider.METHOD_OWNS_SLOT, slot, null);
+            return result != null && result.getBoolean(WallpaperPreviewProvider.KEY_OWNED);
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private static Bitmap readApplyReference(Context context, String slot) {
+        Bitmap photo = readBitmap(context, providerUri(slot, null), 1);
+        if (photo != null) return photo;
+
+        // The editor also requires a bitmap and matching position for a preserved
+        // live wallpaper. Give it a display-sized template reference for clock-only saves.
+        WindowManager manager = context.getSystemService(WindowManager.class);
+        if (manager == null) return null;
+        Point size = new Point();
+        manager.getDefaultDisplay().getRealSize(size);
+        int width = Math.min(size.x, size.y);
+        int height = Math.max(size.x, size.y);
+        if (width <= 0 || height <= 0) return null;
+        Bitmap preview = readBitmap(context, providerUri(slot, WallpaperPreviewProvider.DYNAMIC_PREVIEW_PATH), 1);
+        if (preview == null) return null;
+        return Bitmap.createScaledBitmap(preview, width, height, true);
     }
 
     public static String resolveSlotFromWallpaperInfo(Object wallpaperInfo) {

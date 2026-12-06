@@ -39,7 +39,12 @@ public final class TransitionPolicy {
     }
 
     static boolean runDynamicWallpaper(int mode, boolean preview, boolean homeSlot,
-                                       boolean visible, boolean fodVisible) {
+                                       boolean visible, boolean fodVisible, boolean homeTaskForeground,
+                                       boolean homeTransitionRunning) {
+        if (!preview && mode == HOME) {
+            // An unlock into an app only keeps its finite scene transition alive.
+            return homeTaskForeground ? visible : homeTransitionRunning;
+        }
         if (preview || mode != AOD) return visible;
         // HyperOS may hide the engine after HOME -> AOD while the wallpaper
         // surface is still used for the fingerprint-visible AOD scene.

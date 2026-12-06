@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.askt_clot.hyperalive"
-    android:versionCode="20261124"
-    android:versionName="1.0.5">
+    android:versionCode="20261206"
+    android:versionName="1.0.6">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
 
@@ -11,8 +11,11 @@
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="miui.permission.READ_STEPS" />
 
     <queries>
+        <provider android:authorities="com.miui.providers.steps" />
         <package android:name="com.android.settings" />
         <package android:name="com.flyme.alivewallpaper" />
         <package android:name="com.miui.miwallpaper" />

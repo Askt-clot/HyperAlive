@@ -2950,6 +2950,7 @@ public final class PreModuleWallpaperBackup {
         j.put("weight", cfg.weight);
         j.put("offsetY", cfg.offsetY);
         j.put("showLunar", cfg.showLunar);
+        j.put("widgets", SceneWidgets.normalize(cfg.widgets));
         return j;
     }
 
@@ -2965,6 +2966,7 @@ public final class PreModuleWallpaperBackup {
             c.weight = j.optInt("weight", 500);
             c.offsetY = j.optInt("offsetY", 0);
             c.showLunar = j.optBoolean("showLunar", false);
+            c.widgets = SceneWidgets.normalize(j.optInt("widgets", 0));
             return c;
         } catch (Throwable t) {
             return null;

@@ -1,7 +1,3 @@
-/*
- * Design or implementation reference: OpenAlive (native/renderer.rs).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 import android.content.Context;
@@ -61,6 +57,7 @@ final class LensRenderer implements Runnable {
 
     private volatile boolean running = true;
     private volatile boolean visible = true;
+    private volatile boolean homeTaskForeground = true;
     private volatile int pendingMode = Motion.LOCK;
     private volatile boolean pendingAnimate = true;
     private volatile boolean pendingDirty = true;
@@ -100,6 +97,9 @@ final class LensRenderer implements Runnable {
     private volatile boolean pendingPhotoReload;
     private volatile boolean pendingPhotoReloadForce;
     private volatile boolean pendingPhotoReloadAfterRecovery;
+    private volatile SceneWidgetView.Layout previewWidgetLayout;
+    private volatile SceneWidgetView.Layout compositedPreviewWidgetLayout;
+    private SceneWidgetPreviewBlur previewWidgetBlur;
 
     private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
     private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
@@ -355,6 +355,12 @@ final class LensRenderer implements Runnable {
         wake();
     }
 
+    void setHomeTaskForeground(boolean foreground) {
+        if (homeTaskForeground == foreground) return;
+        homeTaskForeground = foreground;
+        wake();
+    }
+
     boolean hasDrawn() {
         return drewFrame;
     }
@@ -398,8 +404,11 @@ final class LensRenderer implements Runnable {
     }
 
     private boolean shouldShowDynamic(int mode) {
+        boolean homeTransitionRunning = mode == Motion.HOME && activeDynamicMode == mode
+                && dynamicRenderer != null && dynamicRenderer.motion().sceneTransitionRunning();
         return TransitionPolicy.runDynamicWallpaper(
-                mode, previewSurface != null, homeSlot, visible, fodVisible);
+                mode, previewSurface != null, homeSlot, visible, fodVisible, homeTaskForeground,
+                homeTransitionRunning);
     }
 
     private boolean keepsHiddenHomeSceneTime() {
@@ -494,6 +503,17 @@ final class LensRenderer implements Runnable {
         wake();
     }
 
+    void setPreviewWidgetLayout(SceneWidgetView.Layout layout) {
+        if (previewWidgetLayout == layout) return;
+        previewWidgetLayout = layout;
+        pendingDirty = true;
+        wake();
+    }
+
+    SceneWidgetView.Layout compositedPreviewWidgetLayout() {
+        return compositedPreviewWidgetLayout;
+    }
+
     private void wake() {
         synchronized (lock) {
             lock.notifyAll();
@@ -543,10 +563,7 @@ final class LensRenderer implements Runnable {
                 Surface surface = previewSurface != null ? previewSurface : holder.getSurface();
                 boolean ok = surface != null && surface.isValid();
                 if (!ok && dynamicVisible) {
-                    dynamicVisible = false;
-                    dynamicRenderer.visible(false);
-                    dynamicRenderer.motion().pause(!keepsHiddenHomeSceneTime());
-                    if (stereoSensor != null) stereoSensor.setActive(false);
+                    updateDynamicPlayback(false, false);
                 }
                 // 1) 只要有新指令 (pendingDirty) 或过渡动画正在进行 (motion.animating())，
                 //    对于当前可见槽位或锁屏/AOD 槽位 (!homeSlot)，必须立刻渲染并出帧；
@@ -570,12 +587,21 @@ final class LensRenderer implements Runnable {
                         boolean rendered = drawFrame(frameStartNanos);
                         updateSurfaceFrameRateHint(surface);
                         if (rendered) {
+                            SceneWidgetView.Layout widgetLayout = previewWidgetLayout;
+                            if (widgetLayout != null) {
+                                if (previewWidgetBlur == null) previewWidgetBlur = new SceneWidgetPreviewBlur(appContext);
+                                if (!previewWidgetBlur.draw(widgetLayout, surfaceWidth, surfaceHeight)) {
+                                    widgetLayout = null;
+                                }
+                            }
                             drewFrame = true;
                             countTransitionFrames(frameStartNanos);
                             countAodFrames(frameStartNanos);
                             if (previewSurface != null) logPreview(System.nanoTime());
                             if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
                                 Log.w(TAG, "eglSwapBuffers 失败 0x" + Integer.toHexString(EGL14.eglGetError()));
+                            } else {
+                                compositedPreviewWidgetLayout = widgetLayout;
                             }
                         }
                     } catch (Throwable t) {
@@ -1529,9 +1555,9 @@ final class LensRenderer implements Runnable {
                 Log.i(TAG, (previewSurface != null ? "[预览]" : "[系统]")
                         + " 内置动态壁纸就绪 variant=" + activeVariant
                         + " " + surfaceWidth + "x" + surfaceHeight + " mode=" + targetMode);
-            } else if (modeChanged) {
-                if (!dynamicVisible && keepsHiddenHomeSceneTime() && targetMode != Motion.HOME) {
-                    // When the foreground app hid the unlock, sleep still starts from HOME.
+            } else if (modeChanged && targetMode != activeDynamicMode) {
+                if (keepsHiddenHomeSceneTime() && (!dynamicVisible || !homeTaskForeground)) {
+                    // A new sleep behind an app starts from the settled HOME scene.
                     dynamicRenderer.motion().finishScene();
                 }
                 dynamicRenderer.motion().change(targetMode, animate);
@@ -1543,22 +1569,20 @@ final class LensRenderer implements Runnable {
                         + " mode=" + targetMode + " animate=" + animate);
             }
             activeDynamicMode = targetMode;
-            boolean wasVisible = dynamicVisible;
-            dynamicVisible = shouldShowDynamic(targetMode);
-            dynamicRenderer.visible(dynamicVisible);
-            if (wasVisible && !dynamicVisible) {
-                dynamicRenderer.motion().pause(!keepsHiddenHomeSceneTime());
-            }
-            if (stereoSensor != null) {
-                stereoSensor.setActive(dynamicVisible);
-            }
+            updateDynamicPlayback(shouldShowDynamic(targetMode), modeChanged);
             if (dynamicVisible) {
                 dynamicRenderer.motion().advance(nowNanos, 1f);
             } else if (keepsHiddenHomeSceneTime()) {
                 // Anchor the timer even if the command arrives with the wallpaper already hidden.
                 dynamicRenderer.motion().advanceScene(nowNanos);
+                transitionRunning = false;
+                return false;
             }
             dynamicRenderer.render();
+            if (dynamicVisible && keepsHiddenHomeSceneTime() && !shouldShowDynamic(targetMode)) {
+                // Submit the final HOME frame, then stop scheduling frames behind the app.
+                updateDynamicPlayback(false, false);
+            }
             transitionRunning = dynamicVisible && dynamicRenderer.motion().active();
             return true;
         } catch (Throwable t) {
@@ -1573,6 +1597,21 @@ final class LensRenderer implements Runnable {
                 }
             }
             return false;
+        }
+    }
+
+    private void updateDynamicPlayback(boolean play, boolean modeChanged) {
+        boolean changed = dynamicVisible != play;
+        if (changed) {
+            dynamicVisible = play;
+            dynamicRenderer.visible(play);
+            if (!play) dynamicRenderer.motion().pause(!keepsHiddenHomeSceneTime());
+            if (stereoSensor != null) stereoSensor.setActive(play);
+        }
+        if (previewSurface == null && (modeChanged || changed)) {
+            Log.i(TAG, "动态壁纸播放: active=" + play + " mode=" + activeDynamicMode
+                    + " visible=" + visible + " homeTask=" + homeTaskForeground
+                    + " sceneTransition=" + dynamicRenderer.motion().sceneTransitionRunning());
         }
     }
 
@@ -1607,6 +1646,10 @@ final class LensRenderer implements Runnable {
 
     private void releaseGl() {
         closeDynamicRenderer();
+        if (previewWidgetBlur != null) {
+            previewWidgetBlur.close();
+            previewWidgetBlur = null;
+        }
         if (photoTexturePipeline != null) {
             photoTexturePipeline.close();
             photoTexturePipeline = null;

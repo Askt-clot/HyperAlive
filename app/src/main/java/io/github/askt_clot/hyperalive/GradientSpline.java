@@ -1,7 +1,3 @@
-/*
- * Contains code adapted from OpenAlive (org.aliveclean.GradientSpline).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 /** Natural cubic spline (zero second derivative at both ends), in normalized UV units. */

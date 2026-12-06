@@ -284,8 +284,8 @@ public final class SystemServerHook {
                 if (!(previous instanceof Integer) || previous.equals(next)) return;
                 if (next == 1) {
                     NativeOnAodRampCoordinator.onPowerWakeSignal("PowerGroup_awake");
-                    boolean biometric = isBiometricWake((Integer) param.args[3], (String) param.args[6]);
-                    StateCoordinator.onPrimaryDisplayAwake(biometric);
+                    // A biometric wake reason can also mean the keyguard or credential prompt stays up.
+                    StateCoordinator.onPrimaryDisplayAwake();
                     return;
                 }
                 if (next != 0 && next != 3) return; // ASLEEP / DOZING
@@ -298,13 +298,6 @@ public final class SystemServerHook {
                 }
             }
         }, int.class, long.class, int.class, int.class, int.class, String.class, String.class);
-    }
-
-    private static boolean isBiometricWake(int reason, String details) {
-        if (reason == 17) return true; // WAKE_REASON_BIOMETRIC
-        if (details == null) return false;
-        String normalizedDetails = details.toLowerCase(java.util.Locale.ROOT);
-        return normalizedDetails.contains("biometric") || normalizedDetails.contains("fingerprint");
     }
 
     private static void hookGreezer(ClassLoader cl) {

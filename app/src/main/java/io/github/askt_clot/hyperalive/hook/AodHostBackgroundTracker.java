@@ -271,12 +271,16 @@ public final class AodHostBackgroundTracker {
             boolean fsAod,
             boolean sleeping) {
         if (!isMainThread() || v == null) return;
-        if (!suppress) {
+        BgRecord existing = TRACKED.get(v);
+        // The power state can leave AOD while its container still covers the wallpaper.
+        boolean finishingWake = existing != null && lockOwned && aodOn && !fsAod && !sleeping
+                && (root == null || existing.matchesRoot(v, root))
+                && v.isAttachedToWindow() && v.isShown() && effectiveAlpha(v) > 0f;
+        if (!suppress && !finishingWake) {
             restoreView(v, reason != null ? reason : "suppress_off");
             return;
         }
         View effectiveRoot = root != null ? root : v.getRootView();
-        BgRecord existing = TRACKED.get(v);
         Drawable cur = v.getBackground();
         if (existing != null) {
             if (effectiveRoot != null && (existing.rootRef == null || existing.rootRef.get() != effectiveRoot)) {
@@ -365,11 +369,7 @@ public final class AodHostBackgroundTracker {
             boolean fsAod,
             boolean sleeping) {
         if (!isMainThread()) return;
-        if (!suppress) {
-            restoreAll(reason != null ? reason : "suppress_off");
-            return;
-        }
-        if (hosts != null) {
+        if (suppress && hosts != null) {
             for (int i = 0; i < hosts.size(); i++) {
                 View v = hosts.get(i).get();
                 if (v != null) {
@@ -383,8 +383,8 @@ public final class AodHostBackgroundTracker {
                 View v = e.getKey();
                 BgRecord rec = e.getValue();
                 if (v == null || rec == null) continue;
-                if (effectiveRoot == null || rec.matchesRoot(v, effectiveRoot)) {
-                    reconcileHost(v, effectiveRoot, true, reason, lockOwned, aodOn, fsAod, sleeping);
+                if (!suppress || effectiveRoot == null || rec.matchesRoot(v, effectiveRoot)) {
+                    reconcileHost(v, effectiveRoot, suppress, reason, lockOwned, aodOn, fsAod, sleeping);
                 }
             }
         }

@@ -5,10 +5,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.BatteryManager;
+import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
 import android.util.TypedValue;
@@ -50,6 +53,11 @@ public class FlymeClockView extends FrameLayout {
     private static Typeface sTfSixCaps;
     private static Typeface sTfFlymeNumber;
     private static Typeface sTfSerif;
+    private static Typeface sTfDmSans;
+    private static Typeface sTfBaloo;
+    private static Typeface sTfMonoton;
+    private static Typeface sTfAudiowide;
+    private static Typeface sTfBebas;
     private static boolean sFontsLoaded = false;
 
     private int mClockMode = Motion.AOD;
@@ -57,12 +65,24 @@ public class FlymeClockView extends FrameLayout {
     private ClockSettings.Config mAodConfig;
     private ClockSettings.Config mLockConfig;
     private ClockSettings.Config mConfig = new ClockSettings.Config();
+    private boolean mPreview;
+    private int mBurnInX;
+    private int mBurnInY;
+    private final Rect mClockGlyph = new Rect();
+    private final RectF mClockInk = new RectF();
+    private final Matrix mInfoTransform = new Matrix();
+    private final RectF mInfoBounds = new RectF();
+    private final Matrix mPlacementMatrix = new Matrix();
+    private final float[] mPlacementY = new float[2];
+    private float mPlacementPivotY;
+    private float mPlacementScaleY = 1f;
 
     // 第一层：时间容器（位于圆圈内部居中）
     private LinearLayout mTimeBox;
     private TextView mHourView;
     private TextView mMinuteView;
     private TextView mSingleTimeView;
+    private ClockFaceView mDrawnFace;
 
     // 第二与第三层：日期与电量容器（位于圆圈外部下方）
     private LinearLayout mDateBatteryBox;
@@ -82,6 +102,12 @@ public class FlymeClockView extends FrameLayout {
 
     public FlymeClockView(Context context) {
         super(context);
+        init(context);
+    }
+
+    FlymeClockView(Context context, boolean preview) {
+        super(context);
+        mPreview = preview;
         init(context);
     }
 
@@ -148,6 +174,10 @@ public class FlymeClockView extends FrameLayout {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         singleLp.gravity = Gravity.CENTER_HORIZONTAL;
         mTimeBox.addView(mSingleTimeView, singleLp);
+        mDrawnFace = new ClockFaceView(context);
+        mDrawnFace.setVisibility(View.GONE);
+        mTimeBox.addView(mDrawnFace, new LinearLayout.LayoutParams(
+                dp(ClockFaceView.WIDTH_DP), dp(ClockFaceView.HEIGHT_DP)));
 
         LayoutParams timeBoxLp = new LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -239,7 +269,14 @@ public class FlymeClockView extends FrameLayout {
 
         // 样式切换与官方微调比例
         LinearLayout.LayoutParams minLp = (LinearLayout.LayoutParams) mMinuteView.getLayoutParams();
-        if (mConfig.style == ClockSettings.STYLE_SINGLE_LINE) {
+        boolean useDrawnFace = ClockSettings.usesDrawnFace(mConfig.style);
+        mDrawnFace.setVisibility(useDrawnFace ? View.VISIBLE : View.GONE);
+        if (useDrawnFace) {
+            mHourView.setVisibility(View.GONE);
+            mMinuteView.setVisibility(View.GONE);
+            mSingleTimeView.setVisibility(View.GONE);
+            mDrawnFace.applyStyle(mConfig.style, mConfig.weight, mConfig.color);
+        } else if (mConfig.style == ClockSettings.STYLE_SINGLE_LINE) {
             mHourView.setVisibility(View.GONE);
             mMinuteView.setVisibility(View.GONE);
             mSingleTimeView.setVisibility(View.VISIBLE);
@@ -283,20 +320,10 @@ public class FlymeClockView extends FrameLayout {
         mBatteryPercent.setTextColor(dateColor);
         mBatteryIcon.setColor(primaryColor);
 
-        // 可变字重（FlymeNumber-VF 的 wght 轴）
-        try {
-            if (mConfig.style == ClockSettings.STYLE_DISTINCTIVE_SELF) {
-                String wghtStr = "'wght' " + mConfig.weight;
-                mHourView.setFontVariationSettings(wghtStr);
-                mMinuteView.setFontVariationSettings(wghtStr);
-                mSingleTimeView.setFontVariationSettings(wghtStr);
-            } else {
-                mHourView.setFontVariationSettings(null);
-                mMinuteView.setFontVariationSettings(null);
-                mSingleTimeView.setFontVariationSettings(null);
-            }
-        } catch (Throwable ignored) {
-        }
+        String weightAxis = ClockSettings.weightAxis(mConfig.style, mConfig.weight);
+        mHourView.setFontVariationSettings(weightAxis);
+        mMinuteView.setFontVariationSettings(weightAxis);
+        mSingleTimeView.setFontVariationSettings(weightAxis);
 
         // 缩放倍率
         if (mTimeBox != null) {
@@ -320,6 +347,104 @@ public class FlymeClockView extends FrameLayout {
         }
     }
 
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        alignTimeBox();
+    }
+
+    private void alignTimeBox() {
+        if (mTimeBox == null) return;
+        float dx = mBurnInX;
+        float dy = mBurnInY;
+        mClockInk.setEmpty();
+        if (mDrawnFace.getVisibility() == VISIBLE) {
+            mClockInk.set(mDrawnFace.getLeft(), mDrawnFace.getTop(),
+                    mDrawnFace.getRight(), mDrawnFace.getBottom());
+        } else if (!includeTimeGlyphs(mSingleTimeView) || !includeTimeGlyphs(mHourView)
+                || !includeTimeGlyphs(mMinuteView)) {
+            mClockInk.setEmpty();
+        }
+        if ((mClockMode == Motion.AOD || mClockMode == Motion.LOCK)
+                && mAodVisualStyle == AodStyleSettings.STYLE_SET_SAIL
+                && mTimeBox.getWidth() > 0 && mTimeBox.getHeight() > 0) {
+            // Keep the last alignment until all visible text has a new layout.
+            if (mClockInk.isEmpty()) return;
+            float pivotX = mTimeBox.getPivotX();
+            float pivotY = mTimeBox.getPivotY();
+            float inkX = mTimeBox.getLeft() + pivotX + (mClockInk.centerX() - pivotX) * mTimeBox.getScaleX();
+            float inkY = mTimeBox.getTop() + pivotY + (mClockInk.centerY() - pivotY) * mTimeBox.getScaleY();
+            dx += getWidth() / 2f - inkX;
+            dy += getHeight() * (0.5f - Motion.AOD_Y) + dp(mConfig.offsetY) - inkY;
+        }
+        mTimeBox.setTranslationX(dx);
+        mTimeBox.setTranslationY(dy);
+    }
+
+    private boolean includeTimeGlyphs(TextView view) {
+        if (view.getVisibility() != VISIBLE) return true;
+        android.text.Layout layout = view.getLayout();
+        if (layout == null || layout.getLineCount() == 0) return false;
+        String digits = view.getText().toString();
+        view.getPaint().getTextBounds(digits, 0, digits.length(), mClockGlyph);
+        float x = view.getLeft() + view.getCompoundPaddingLeft() + layout.getLineLeft(0);
+        float y = view.getTop() + view.getTotalPaddingTop() + layout.getLineBaseline(0);
+        mClockInk.union(x + mClockGlyph.left, y + mClockGlyph.top,
+                x + mClockGlyph.right, y + mClockGlyph.bottom);
+        return true;
+    }
+
+    /** Geometry in window-root coordinates with the current avoidance transform excluded. */
+    public boolean baseContentBoundsIn(View target, RectF content, RectF info) {
+        if (!isShown() || !(getParent() instanceof View) || mTimeBox.getHeight() == 0
+                || mDateBatteryBox.getHeight() == 0) return false;
+
+        content.set(mClockInk);
+        if (content.isEmpty()) content.set(0f, 0f, mTimeBox.getWidth(), mTimeBox.getHeight());
+        mTimeBox.getMatrix().mapRect(content);
+        content.offset(mTimeBox.getLeft(), mTimeBox.getTop());
+        info.set(0f, 0f, mDateBatteryBox.getWidth(), mDateBatteryBox.getHeight());
+        mDateBatteryBox.getMatrix().mapRect(info);
+        info.offset(mDateBatteryBox.getLeft(), mDateBatteryBox.getTop());
+        content.union(info);
+        mPlacementPivotY = content.top;
+
+        View parent = (View) getParent();
+        mPlacementMatrix.reset();
+        parent.transformMatrixToGlobal(mPlacementMatrix);
+        target.transformMatrixToLocal(mPlacementMatrix);
+        mPlacementMatrix.preTranslate(getLeft() - parent.getScrollX(), getTop() - parent.getScrollY());
+        mPlacementMatrix.mapRect(content);
+        mPlacementMatrix.mapRect(info);
+        mPlacementY[0] = 0f;
+        mPlacementY[1] = 1f;
+        mPlacementMatrix.mapVectors(mPlacementY);
+        mPlacementScaleY = mPlacementY[1];
+        return mPlacementScaleY > 0.01f;
+    }
+
+    public void setNotificationPlacement(float rootOffset, float scale) {
+        float offset = rootOffset == 0f ? 0f : rootOffset / mPlacementScaleY;
+        if (getTranslationY() != offset) setTranslationY(offset);
+        if (scale != 1f || getScaleY() != 1f) {
+            setPivotX(getWidth() / 2f);
+            setPivotY(mPlacementPivotY);
+            setScaleX(scale);
+            setScaleY(scale);
+        }
+    }
+
+    public float infoBottomIn(View target) {
+        if (!isShown() || mDateBatteryBox.getHeight() == 0) return 0f;
+        // SystemUI attaches the clock in a nested host and the widget row to the window root.
+        mInfoTransform.reset();
+        mDateBatteryBox.transformMatrixToGlobal(mInfoTransform);
+        target.transformMatrixToLocal(mInfoTransform);
+        mInfoBounds.set(0f, 0f, mDateBatteryBox.getWidth(), mDateBatteryBox.getHeight());
+        mInfoTransform.mapRect(mInfoBounds);
+        return (float) Math.ceil(mInfoBounds.bottom);
+    }
+
     /**
      * 根据魅族官方 Alive AOD 坐标体系计算基准 Y 位置：
      *   - 动态壁纸圆圈圆心与留光相框中心统一位于从上往下 33.5% 屏高处 (cy，AOD_Y = 0.165f 归一化坐标)。
@@ -333,14 +458,16 @@ public class FlymeClockView extends FrameLayout {
         int screenH = containerHeight > 0 ? containerHeight : real[1];
 
         // 1. 锚点位置：所有熄屏样式与锁屏状态统一固定在 33.5% 屏高，杜绝熄屏↔锁屏时钟跳动
-        float anchorRatio = 0.335f;
+        float anchorRatio = 0.5f - Motion.AOD_Y;
         int cy = Math.round(screenH * anchorRatio);
 
         // 2. 时间置于圆圈中心
         if (mTimeBox.getLayoutParams() instanceof LayoutParams) {
             LayoutParams lpTime = (LayoutParams) mTimeBox.getLayoutParams();
             int timeTop;
-            if (mConfig.style == ClockSettings.STYLE_SINGLE_LINE) {
+            if (ClockSettings.usesDrawnFace(mConfig.style)) {
+                timeTop = cy - dp(ClockFaceView.HEIGHT_DP / 2f) + dp(mConfig.offsetY);
+            } else if (mConfig.style == ClockSettings.STYLE_SINGLE_LINE) {
                 timeTop = cy - dp(22) + dp(mConfig.offsetY);
             } else if (mConfig.style == ClockSettings.STYLE_VERTICAL_STRETCH) {
                 timeTop = cy - dp(60) + dp(mConfig.offsetY);
@@ -430,12 +557,11 @@ public class FlymeClockView extends FrameLayout {
 
         mClockMode = targetMode;
 
-        boolean same = (mAodConfig != null && mAodConfig.isSameStyle(mLockConfig));
-        if (same) {
-            // 时钟样式完全相同：无缝过渡，不闪烁
+        if (mConfig.isSameStyle(targetConfig)) {
+            // Identical styles can reuse their measured glyphs across the scene change.
             animate().cancel();
             setAlpha(1f);
-            applyConfig(targetConfig);
+            mConfig = targetConfig;
             return;
         }
 
@@ -456,6 +582,7 @@ public class FlymeClockView extends FrameLayout {
         if (mAodVisualStyle != visualStyle) {
             mAodVisualStyle = visualStyle;
             updatePosition(getHeight());
+            alignTimeBox();
         }
     }
 
@@ -484,15 +611,21 @@ public class FlymeClockView extends FrameLayout {
         if (mConfig.showLunar) {
             dateStr += " " + LunarCalendar.getLunarDateString(now, zone);
         }
-        mDateView.setText(dateStr);
+        setTextIfChanged(mDateView, dateStr);
 
-        if (mConfig.style == ClockSettings.STYLE_SINGLE_LINE) {
-            mSingleTimeView.setText(mSingleTimeFormat.format(now));
+        if (ClockSettings.usesDrawnFace(mConfig.style)) {
+            mDrawnFace.setTime(mHourFormat.format(now), mMinuteFormat.format(now));
+        } else if (mConfig.style == ClockSettings.STYLE_SINGLE_LINE) {
+            setTextIfChanged(mSingleTimeView, mSingleTimeFormat.format(now));
         } else {
-            mHourView.setText(mHourFormat.format(now));
-            mMinuteView.setText(mMinuteFormat.format(now));
+            setTextIfChanged(mHourView, mHourFormat.format(now));
+            setTextIfChanged(mMinuteView, mMinuteFormat.format(now));
         }
         applyAntiBurnIn(now);
+    }
+
+    private void setTextIfChanged(TextView view, String text) {
+        if (!TextUtils.equals(view.getText(), text)) view.setText(text);
     }
 
     /** 更新电池状态 */
@@ -515,15 +648,12 @@ public class FlymeClockView extends FrameLayout {
     /** OLED 防烧屏微偏移：每分钟在 [-3dp, +3dp] 内微小平移 */
     private void applyAntiBurnIn(Date now) {
         long min = now.getTime() / 60000L;
-        int dx = (int) ((min * 3) % 7) - 3;
-        int dy = (int) ((min * 5) % 7) - 3;
-        if (mTimeBox != null) {
-            mTimeBox.setTranslationX(dp(dx));
-            mTimeBox.setTranslationY(dp(dy));
-        }
+        mBurnInX = mPreview ? 0 : dp((int) ((min * 3) % 7) - 3);
+        mBurnInY = mPreview ? 0 : dp((int) ((min * 5) % 7) - 3);
+        alignTimeBox();
         if (mDateBatteryBox != null) {
-            mDateBatteryBox.setTranslationX(dp(dx));
-            mDateBatteryBox.setTranslationY(dp(dy));
+            mDateBatteryBox.setTranslationX(mBurnInX);
+            mDateBatteryBox.setTranslationY(mBurnInY);
         }
     }
 
@@ -667,7 +797,18 @@ public class FlymeClockView extends FrameLayout {
         sTfSfProLight = tryLoadFont(context, modCtx, "fonts/SFPRO-SemiCondensedLight.otf", "SFPRO-SemiCondensedLight.otf");
         sTfSixCaps = tryLoadFont(context, modCtx, "fonts/SixCaps-Regular.ttf", "SixCaps-Regular.ttf");
         sTfFlymeNumber = tryLoadFont(context, modCtx, "fonts/FlymeNumber-VF.ttf", "FlymeNumber-VF.ttf");
-        sTfSerif = tryLoadFont(context, modCtx, "fonts/DMSerifDisplay-Regular.ttf", "DMSerifDisplay-Regular.ttf");
+        sTfSerif = tryLoadFont(context, modCtx, "fonts/DMSerifDisplay-FlymeSubset.ttf", "DMSerifDisplay-Regular.ttf");
+        if (sTfSerif == null) {
+            sTfSerif = tryLoadFont(context, modCtx, "fonts/DMSerifDisplay-Regular.ttf", "DMSerifDisplay-Regular.ttf");
+        }
+        sTfDmSans = tryLoadFont(context, modCtx, "fonts/DMSans-Variable.ttf", "DMSans-Variable.ttf");
+        sTfBaloo = tryLoadFont(context, modCtx, "fonts/Baloo2-Variable.ttf", "Baloo2-Variable.ttf");
+        sTfMonoton = tryLoadFont(context, modCtx, "fonts/Monoton-Regular.ttf", "Monoton-Regular.ttf");
+        sTfAudiowide = tryLoadFont(context, modCtx, "fonts/Audiowide-Regular.ttf", "Audiowide-Regular.ttf");
+        sTfBebas = tryLoadFont(context, modCtx, "fonts/BebasNeue-FlymeSubset.ttf", "BebasNeue-Regular.ttf");
+        if (sTfBebas == null) {
+            sTfBebas = tryLoadFont(context, modCtx, "fonts/BebasNeue-Regular.ttf", "BebasNeue-Regular.ttf");
+        }
 
         sFontsLoaded = true;
     }
@@ -698,9 +839,23 @@ public class FlymeClockView extends FrameLayout {
     public static Typeface getTypeface(int style, int weight) {
         switch (style) {
             case ClockSettings.STYLE_VERTICAL_STRETCH:
+            case ClockSettings.STYLE_TALL_DIGITS:
                 return sTfSixCaps != null ? sTfSixCaps : Typeface.DEFAULT_BOLD;
             case ClockSettings.STYLE_DISTINCTIVE_SELF:
+            case ClockSettings.STYLE_PHOTO_FRAME:
+            case ClockSettings.STYLE_ASYMMETRIC_DIGITS:
                 return sTfFlymeNumber != null ? sTfFlymeNumber : Typeface.DEFAULT_BOLD;
+            case ClockSettings.STYLE_PLAYFUL_DIGITS:
+            case ClockSettings.STYLE_BALOO:
+                return sTfBaloo != null ? sTfBaloo : Typeface.DEFAULT;
+            case ClockSettings.STYLE_DM_SANS:
+                return sTfDmSans != null ? sTfDmSans : Typeface.DEFAULT;
+            case ClockSettings.STYLE_MONOTON:
+                return sTfMonoton != null ? sTfMonoton : Typeface.DEFAULT_BOLD;
+            case ClockSettings.STYLE_AUDIOWIDE:
+                return sTfAudiowide != null ? sTfAudiowide : Typeface.DEFAULT_BOLD;
+            case ClockSettings.STYLE_BEBAS:
+                return sTfBebas != null ? sTfBebas : Typeface.DEFAULT_BOLD;
             case ClockSettings.STYLE_SERIF:
                 return sTfSerif != null ? sTfSerif : Typeface.SERIF;
             case ClockSettings.STYLE_SINGLE_LINE:

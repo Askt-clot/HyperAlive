@@ -1,6 +1,7 @@
 package io.github.askt_clot.hyperalive;
 
 import io.github.askt_clot.hyperalive.hook.AodHook;
+import io.github.askt_clot.hyperalive.hook.ForegroundTaskWatcher;
 import io.github.askt_clot.hyperalive.hook.HookUtils;
 import io.github.askt_clot.hyperalive.hook.StateCoordinator;
 import io.github.askt_clot.hyperalive.hook.SystemServerHook;
@@ -31,6 +32,9 @@ public class XposedInit implements IXposedHookLoadPackage {
             if ("android".equals(lp.packageName) || "system".equals(lp.packageName)) {
                 SystemServerHook.install(lp.classLoader);
             } else if ("com.android.systemui".equals(lp.packageName) || "miui.systemui.plugin".equals(lp.packageName)) {
+                if ("com.android.systemui".equals(lp.packageName) && lp.packageName.equals(lp.processName)) {
+                    ForegroundTaskWatcher.install(lp.classLoader);
+                }
                 SystemUiHook.install(lp.classLoader);
                 AodHook.install(lp.classLoader);
             } else if ("com.miui.aod".equals(lp.packageName)) {

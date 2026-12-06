@@ -1,7 +1,3 @@
-/*
- * Contains code adapted from OpenAlive (org.aliveclean.PhotoViewport).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 /**

@@ -12,6 +12,8 @@ import android.service.wallpaper.WallpaperService;
 import android.util.Log;
 import android.view.SurfaceHolder;
 
+import io.github.askt_clot.hyperalive.hook.ForegroundTaskWatcher;
+
 /**
  * 启航壁纸服务 —— 支持 which=3 单槽位桌面+锁屏一体化三态无缝接力：
  *
@@ -132,6 +134,7 @@ public class QihangWallpaper extends WallpaperService {
 
             setOffsetNotificationsEnabled(false);
             renderer = new LensRenderer(QihangWallpaper.this, holder, homeSlot);
+            if (dynamicWallpaper) renderer.setVisible(isVisible());
             renderer.setAodStyle(AodStyleSettings.getStyle(QihangWallpaper.this));
             renderer.setMode(mode, false);
             reloadDynamicSelection();
@@ -142,6 +145,13 @@ public class QihangWallpaper extends WallpaperService {
                 public void onReceive(Context context, Intent intent) {
                     if (intent == null) return;
                     String action = intent.getAction();
+                    if (ForegroundTaskWatcher.ACTION_HOME_TASK.equals(action)) {
+                        if (renderer != null && intent.hasExtra(ForegroundTaskWatcher.EXTRA_HOME_TASK)) {
+                            renderer.setHomeTaskForeground(
+                                    intent.getBooleanExtra(ForegroundTaskWatcher.EXTRA_HOME_TASK, true));
+                        }
+                        return;
+                    }
                     if (AodStyleSettings.ACTION_STYLE_CHANGED.equals(action)) {
                         int style = intent.getIntExtra(AodStyleSettings.KEY_STYLE,
                                 AodStyleSettings.getStyle(context));
@@ -208,6 +218,15 @@ public class QihangWallpaper extends WallpaperService {
                 registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
             } else {
                 registerReceiver(receiver, filter);
+            }
+            if (dynamicWallpaper) {
+                IntentFilter homeTasks = new IntentFilter(ForegroundTaskWatcher.ACTION_HOME_TASK);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    registerReceiver(receiver, homeTasks, ForegroundTaskWatcher.SENDER_PERMISSION,
+                            null, Context.RECEIVER_EXPORTED);
+                } else {
+                    registerReceiver(receiver, homeTasks, ForegroundTaskWatcher.SENDER_PERMISSION, null);
+                }
             }
 
             try {

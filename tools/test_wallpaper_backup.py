@@ -2707,7 +2707,7 @@ public final class Phase2RegressionBridge {
             initAod.color = 0xFF60A5FA;
             initAod.scale = 1.25f;
             initAod.weight = 700;
-            initAod.offsetY = -12;
+            initAod.offsetY = -ClockSettings.VERTICAL_OFFSET_LIMIT_DP;
             initAod.showLunar = true;
             ClockSettings.Config initLock = new ClockSettings.Config();
             initLock.enabled = false;
@@ -2715,7 +2715,7 @@ public final class Phase2RegressionBridge {
             initLock.color = 0xFFFBBF24;
             initLock.scale = 0.85f;
             initLock.weight = 350;
-            initLock.offsetY = 18;
+            initLock.offsetY = ClockSettings.VERTICAL_OFFSET_LIMIT_DP;
             initLock.showLunar = false;
             check("ClockSettings.saveLocalStrict & LastSet.saveStrict succeed on seed state",
                     ClockSettings.saveLocalStrict(ctx, initAod, initLock)
@@ -6379,9 +6379,9 @@ def verify_rewrite_cleanup_contracts() -> None:
         "build.py must preserve KS, OUT, FINAL module attributes for import compatibility"
     valid_out, valid_final = build_mod.validate_build_paths(
         str(ROOT / "build/cli_out"),
-        str(ROOT / "build/HyperAlive-v1.0.5.apk"),
+        str(ROOT / "build/HyperAlive-v1.0.6.apk"),
     )
-    assert valid_final.endswith("HyperAlive-v1.0.5.apk"), "Valid build path must resolve to HyperAlive-v1.0.5.apk"
+    assert valid_final.endswith("HyperAlive-v1.0.6.apk"), "Valid build path must resolve to HyperAlive-v1.0.6.apk"
 
     def expect_build_path_error(out_p: str, final_p: str, desc: str) -> None:
         try:
@@ -6392,8 +6392,8 @@ def verify_rewrite_cleanup_contracts() -> None:
 
     expect_build_path_error(str(ROOT / "build/cli_out"), str(ROOT.parent / "external_dir/HyperAlive.apk"), "external APK write")
     expect_build_path_error(str(ROOT / "build/cli_out"), str(ROOT / "app/evil.apk"), "source tree APK write")
-    expect_build_path_error(str(ROOT / "build"), str(ROOT / "build/HyperAlive-v1.0.5.apk"), "OUT equal to build root")
-    expect_build_path_error(str(ROOT), str(ROOT / "build/HyperAlive-v1.0.5.apk"), "OUT equal to project root")
+    expect_build_path_error(str(ROOT / "build"), str(ROOT / "build/HyperAlive-v1.0.6.apk"), "OUT equal to build root")
+    expect_build_path_error(str(ROOT), str(ROOT / "build/HyperAlive-v1.0.6.apk"), "OUT equal to project root")
     expect_build_path_error(str(ROOT / "build/cli_out"), str(ROOT / "build/cli_out/nested.apk"), "final_apk inside OUT temp dir")
     expect_build_path_error(str(ROOT / "build/cli_out"), str(ROOT / "build/not_an_apk.txt"), "non-apk extension")
 

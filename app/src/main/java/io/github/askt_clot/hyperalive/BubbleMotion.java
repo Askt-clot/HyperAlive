@@ -1,7 +1,3 @@
-/*
- * Contains code adapted from OpenAlive (org.aliveclean.BubbleMotion).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 import android.content.res.AssetManager;
@@ -44,6 +40,7 @@ final class BubbleMotion implements WallpaperMotion {
         if(freezeScene)transitionTime.pause();
     }
     public boolean active(){return moving;}
+    public boolean sceneTransitionRunning(){return moving;}
     private void track(int b,int component,int ms,int wait,Interpolator curve){duration[b][component]=ms;delay[b][component]=wait;curves[b][component]=curve;}
     public void change(int scene,boolean animate){
         if(keepLock&&scene==2)scene=1;if(scene==mode)return;

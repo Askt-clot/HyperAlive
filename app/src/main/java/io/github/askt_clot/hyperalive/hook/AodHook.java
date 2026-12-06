@@ -1,9 +1,11 @@
 package io.github.askt_clot.hyperalive.hook;
 
 import android.animation.AnimatorListenerAdapter;
+import android.animation.TimeInterpolator;
 import android.content.Context;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewPropertyAnimator;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -23,6 +25,7 @@ public final class AodHook {
 
     public static void install(ClassLoader cl) {
         installClockPositionGate(cl);
+        installEntranceHook(cl);
         HookUtils.log("开始安装 AOD 模块 hooks...");
         SystemUiHook.installClockDrawGate(cl);
 
@@ -160,6 +163,16 @@ public final class AodHook {
         synchronized (AodHook.class) {
             if (!sHostLifecycleHooked.add(cls)) return;
         }
+        if ("com.miui.aod.AODView".equals(cls.getName())) {
+            installEntranceHook(cls.getClassLoader());
+            HookUtils.hookMethod(cls, "onAodContentLayoutChange", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    if (Boolean.TRUE.equals(param.args[2])) {
+                        ViewTreeSweeper.onAodNotificationLayout((View) param.thisObject);
+                    }
+                }
+            }, int.class, int.class, boolean.class);
+        }
         int reuseCount = HookUtils.hookAllMethods(cls, "onReuseAodView", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
@@ -235,6 +248,26 @@ public final class AodHook {
         Context ctx = view.getContext();
         return ViewTreeSweeper.isClockSleeping(ctx) && StateCoordinator.isAodEnabled(ctx)
                 && !StateCoordinator.isFullScreenAod(ctx) && !StateCoordinator.isCustomClockEnabled(ctx, 0);
+    }
+
+    private static final Set<Class<?>> sEntranceHosts = new HashSet<>();
+
+    private static synchronized void installEntranceHook(ClassLoader loader) {
+        Class<?> host = HookUtils.findClass("com.miui.aod.DozeHost", loader);
+        if (host == null || !sEntranceHosts.add(host)) return;
+        HookUtils.hookMethod(host, "startEnterAnim", new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                if (!StateCoordinator.isAodPolicyActiveFast()) return;
+                Object value = HookUtils.getField(param.thisObject, "mContainer");
+                if (!(value instanceof View)) return;
+                View view = (View) value;
+                if (!view.isAttachedToWindow() || view.getAlpha() > 0.01f) return;
+                ViewPropertyAnimator animator = view.animate();
+                TimeInterpolator curve = animator.getInterpolator();
+                ViewTreeSweeper.onNativeAodFade(view, animator.getStartDelay(), animator.getDuration(),
+                        curve == null ? null : t -> curve.getInterpolation((float) t));
+            }
+        }, AnimatorListenerAdapter.class, boolean.class);
     }
 
     private static final Set<Class<?>> sClockPositionControllers = new HashSet<>();

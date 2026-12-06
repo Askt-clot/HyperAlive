@@ -14,7 +14,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "app/src/main/java/io/github/askt_clot/hyperalive/TransitionPolicy.java"
 
-
 def _resolve_jdk_tool(name: str) -> str:
     exe = f"{name}.exe" if os.name == "nt" else name
     java_home = os.environ.get("JAVA_HOME")
@@ -60,8 +59,16 @@ public final class TransitionPolicyRegression {
     }
 
     private static void dynamic(String scenario, boolean expected, int mode,
-                                boolean preview, boolean home, boolean visible, boolean fod) {
-        boolean actual = TransitionPolicy.runDynamicWallpaper(mode, preview, home, visible, fod);
+                                boolean preview, boolean home, boolean visible, boolean fod,
+                                boolean homeTaskForeground) {
+        dynamic(scenario, expected, mode, preview, home, visible, fod, homeTaskForeground, false);
+    }
+
+    private static void dynamic(String scenario, boolean expected, int mode,
+                                boolean preview, boolean home, boolean visible, boolean fod,
+                                boolean homeTaskForeground, boolean homeTransitionRunning) {
+        boolean actual = TransitionPolicy.runDynamicWallpaper(mode, preview, home, visible, fod,
+                                                              homeTaskForeground, homeTransitionRunning);
         assertions++;
         if (actual != expected) {
             throw new AssertionError(scenario + ": expected " + expected + ", got " + actual);
@@ -107,16 +114,24 @@ public final class TransitionPolicyRegression {
         resume("single local AOD cannot invent lock progress", false, false, 0, true, 400, true);
         resume("invalid history time", false, true, 0, true, -1, false);
 
-        dynamic("visible HOME runs", true, 2, false, false, true, false);
-        dynamic("hidden HOME pauses", false, 2, false, false, false, true);
-        dynamic("hidden LOCK pauses", false, 1, false, false, false, true);
-        dynamic("HOME to AOD survives late visibility loss", true, 0, false, false, false, true);
-        dynamic("LOCK to AOD stays active", true, 0, false, false, true, true);
-        dynamic("AOD pauses when FOD disappears", false, 0, false, false, true, false);
-        dynamic("AOD resumes when FOD returns", true, 0, false, false, false, true);
-        dynamic("hidden independent HOME slot remains idle", false, 0, false, true, false, true);
-        dynamic("hidden preview pauses", false, 0, true, false, false, true);
-        dynamic("visible preview ignores device FOD", true, 0, true, false, true, false);
+        dynamic("visible HOME runs with launcher in front", true, 2, false, false, true, false, true);
+        dynamic("HOME settles behind the app before pausing", true, 2, false, false, true, true, false, true);
+        dynamic("HOME transition survives early visibility loss behind the app", true, 2, false, false, false, true, false, true);
+        dynamic("settled HOME pauses behind app despite late visibility loss", false, 2, false, false, true, true, false);
+        dynamic("settled HOME pauses behind app after visibility loss", false, 2, false, false, false, true, false);
+        dynamic("hidden HOME pauses even with launcher in front", false, 2, false, false, false, true, true);
+        dynamic("hidden HOME transition pauses on launcher visibility loss", false, 2, false, false, false, true, true, true);
+        dynamic("visible LOCK runs above the app", true, 1, false, false, true, true, false);
+        dynamic("hidden LOCK pauses", false, 1, false, false, false, true, true);
+        dynamic("HOME to AOD survives late visibility loss", true, 0, false, false, false, true, false);
+        dynamic("LOCK to AOD stays active", true, 0, false, false, true, true, true);
+        dynamic("AOD pauses when FOD disappears", false, 0, false, false, true, false, true);
+        dynamic("AOD resumes when FOD returns", true, 0, false, false, false, true, true);
+        dynamic("hidden independent HOME slot remains idle", false, 0, false, true, false, true, true);
+        dynamic("hidden preview pauses", false, 0, true, false, false, true, true);
+        dynamic("visible preview ignores device FOD", true, 0, true, false, true, false, false);
+        dynamic("visible HOME preview runs inside the app", true, 2, true, false, true, false, false);
+        dynamic("hidden preview does not finish the transition in background", false, 2, true, false, false, true, false, true);
 
         System.out.println("Transition policy: " + assertions + " assertions passed");
     }

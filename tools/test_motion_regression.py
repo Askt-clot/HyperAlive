@@ -13,7 +13,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 JAVA = ROOT / "app/src/main/java/io/github/askt_clot/hyperalive"
 
-
 def _resolve_jdk_tool(name: str) -> str:
     exe = f"{name}.exe" if os.name == "nt" else name
     java_home = os.environ.get("JAVA_HOME")
@@ -149,6 +148,7 @@ public final class MotionRegression {
         hiddenUnlock.advanceScene(0L);
         hiddenUnlock.advance(200 * MS, 1f);
         float visibleScale = hiddenUnlock.scale();
+        check(hiddenUnlock.sceneTransitionRunning(), "unlock continues until the HOME scale settles");
         hiddenUnlock.pause(false);
         hiddenUnlock.advanceScene(500 * MS);
         check(hiddenUnlock.active() && hiddenUnlock.scale() > visibleScale
@@ -156,6 +156,10 @@ public final class MotionRegression {
         hiddenUnlock.advance(3000 * MS, 1f);
         near(hiddenUnlock.scale(), 1f, "returning after a hidden unlock starts in steady HOME");
         check(!hiddenUnlock.active(), "the hidden transition cannot replay when revealed");
+        hiddenUnlock.gyroscope(0f, 2f, 0f, 4000 * MS);
+        hiddenUnlock.gyroscope(0f, 2f, 0f, 4020 * MS);
+        check(hiddenUnlock.active() && !hiddenUnlock.sceneTransitionRunning(),
+                "gyroscope motion cannot extend the HOME transition");
 
         StereoMotion hiddenResleep = new StereoMotion(Motion.LOCK);
         hiddenResleep.change(Motion.HOME, true);
@@ -188,6 +192,8 @@ public final class MotionRegression {
         clip.change(Motion.HOME, true);
         clip.advance(40 * MS, 1f);
         check(clip.sourceTimeUs() == 50000L, "home continues the same video");
+        check(clip.active() && !clip.sceneTransitionRunning(),
+                "a video shared across scenes has no HOME transition to keep alive");
         clip.visible(false);
         clip.advance(15000 * MS, 1f);
         check(clip.sourceTimeUs() == 50000L && !clip.active(), "hidden time does not advance the video");

@@ -1,7 +1,3 @@
-/*
- * Design or implementation reference: OpenAlive (app/java/org/aliveclean/OfficialEditor.java).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 import android.animation.ValueAnimator;
@@ -14,6 +10,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.provider.Settings;
 import android.util.Log;
@@ -31,11 +28,11 @@ import android.view.WindowManager;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Space;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -85,6 +82,7 @@ public class EditorActivity extends UiActivity {
     private static final int REQ_CROP_HOME = 2004;
     private static final int REQ_FRAME = 2005;
     private static final int REQ_CROP_FRAME = 2006;
+    private static final int REQ_WIDGET_STEPS = 2007;
 
     private static final String STATE_DRAFT_SESSION = "draft_session_id";
     private static final String STATE_SCENE = "state_scene";
@@ -288,6 +286,7 @@ public class EditorActivity extends UiActivity {
         b.putInt("clk_" + pfx + "_wt", cfg.weight);
         b.putInt("clk_" + pfx + "_oy", cfg.offsetY);
         b.putBoolean("clk_" + pfx + "_ln", cfg.showLunar);
+        b.putInt("clk_" + pfx + "_widgets", cfg.widgets);
     }
 
     private static ClockSettings.Config readClockBundle(android.os.Bundle b, String pfx) {
@@ -300,6 +299,7 @@ public class EditorActivity extends UiActivity {
         c.weight = b.getInt("clk_" + pfx + "_wt", 500);
         c.offsetY = b.getInt("clk_" + pfx + "_oy", 0);
         c.showLunar = b.getBoolean("clk_" + pfx + "_ln", false);
+        c.widgets = SceneWidgets.normalize(b.getInt("clk_" + pfx + "_widgets", 0));
         return c;
     }
 
@@ -356,10 +356,16 @@ public class EditorActivity extends UiActivity {
         root.setBackgroundColor(0xFF000000);
 
         // ---- 全屏预览（底层，铺满整个屏幕）----
-        previewImage = new LivePreviewView(this, scene);
+        previewImage = new LivePreviewView(this, scene, true);
+        PreviewStatusBar previewStatusBar = w == null ? null : new PreviewStatusBar(w, statusBarHeight());
+        previewImage.setPreviewStatusBar(previewStatusBar);
         previewImage.setDraftSessionId(draftSessionId);
         previewImage.setPhotoTextureStyles(mPendingPhotoTextures);
         previewImage.setOnTouchListener(this::onAodPositionTouch);
+        previewImage.setWidgetEditorAction(v -> showWidgetsDialog(scene),
+                () -> Math.max(
+                        SceneWidgets.occupiedUnits(mPendingAodConfig == null ? 0 : mPendingAodConfig.widgets),
+                        SceneWidgets.occupiedUnits(mPendingLockConfig == null ? 0 : mPendingLockConfig.widgets)));
         root.addView(previewImage, new FrameLayout.LayoutParams(-1, -1));
 
         // ---- 顶栏：取消 / 应用（浮在上方）----
@@ -420,6 +426,12 @@ public class EditorActivity extends UiActivity {
         root.addView(buttonRow, btnRowLp);
 
         root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (previewStatusBar != null) {
+                int top = Build.VERSION.SDK_INT >= 30
+                        ? insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+                        : insets.getStableInsetTop();
+                if (top > 0) previewStatusBar.setHeight(top);
+            }
             int navBottom = UiActivity.getNavigationBarInsetBottom(v, insets);
             mNavInsetBottom = navBottom;
             pillLp.bottomMargin = basePillBottom + navBottom;
@@ -542,16 +554,20 @@ public class EditorActivity extends UiActivity {
             }
             addRoundButton("时间样式", new String[]{"ic_clock", "ic_settings_date_time", "ic_time"},
                     0xFF7EB6FF, v -> showClockStyleDialog(Motion.AOD));
+            addRoundButton("小组件", new String[]{"@self:ic_scene_widgets"},
+                    0xFF7EB6FF, v -> showWidgetsDialog(Motion.AOD));
         } else if (s == Motion.LOCK) {
-            addRoundButton("时间样式", new String[]{"ic_clock", "ic_settings_date_time", "ic_time"},
-                    0xFF7EB6FF, v -> showClockStyleDialog(Motion.LOCK));
-            // 锁屏：从系统相册选一张照片（引擎画在锁屏 + 息屏圆圈里）
-            addRoundButton("壁纸", new String[]{"ic_homepage_wallpaper", "ic_settings_wallpaper_filled"},
-                    0xFFFFFFFF, v -> pick(PhotoStore.LOCK));
             if (desktopSource != LastSet.KIND_DYNAMIC) {
                 addRoundButton("纹理", new String[]{"ic_wallpaper_texture_btn_icon", "@self:ic_wallpaper"},
                         0xFF7EB6FF, v -> showPhotoTextureDialog(Motion.LOCK));
             }
+            // 锁屏：从系统相册选一张照片（引擎画在锁屏 + 息屏圆圈里）
+            addRoundButton("壁纸", new String[]{"ic_homepage_wallpaper", "ic_settings_wallpaper_filled"},
+                    0xFFFFFFFF, v -> pick(PhotoStore.LOCK));
+            addRoundButton("时间样式", new String[]{"ic_clock", "ic_settings_date_time", "ic_time"},
+                    0xFF7EB6FF, v -> showClockStyleDialog(Motion.LOCK));
+            addRoundButton("小组件", new String[]{"@self:ic_scene_widgets"},
+                    0xFF7EB6FF, v -> showWidgetsDialog(Motion.LOCK));
         } else {
             // 桌面：跟随锁屏 / 单独选一张
                     LinearLayout follow = addRoundButton("跟随锁屏",
@@ -580,6 +596,148 @@ public class EditorActivity extends UiActivity {
                 addRoundButton("纹理", new String[]{"ic_wallpaper_texture_btn_icon", "@self:ic_wallpaper"},
                         0xFF7EB6FF, v -> showPhotoTextureDialog(Motion.HOME));
             }
+        }
+        int buttons = buttonRow.getChildCount();
+        int itemWidth = Math.min(ui.dp(88), getResources().getDisplayMetrics().widthPixels / buttons);
+        for (int i = 0; i < buttons; i++) {
+            View item = buttonRow.getChildAt(i);
+            item.getLayoutParams().width = itemWidth;
+        }
+    }
+
+    private void showWidgetsDialog(int targetScene) {
+        ClockSettings.Config config = targetScene == Motion.AOD ? mPendingAodConfig : mPendingLockConfig;
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Translucent_NoTitleBar);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        FrameLayout scrim = new FrameLayout(this);
+        scrim.setBackgroundColor(0x36000000);
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setClickable(true);
+        sheet.setBackground(ui.rounded(0xFF1E1E22, 24));
+        int padding = ui.dp(14);
+        sheet.setPadding(padding, padding, padding, padding + mNavInsetBottom);
+        scrim.setOnApplyWindowInsetsListener((v, insets) -> {
+            sheet.setPadding(padding, padding, padding,
+                    padding + UiActivity.getNavigationBarInsetBottom(v, insets));
+            return insets;
+        });
+        scrim.addView(sheet, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+
+        TextView title = new TextView(this);
+        title.setText(targetScene == Motion.AOD ? "息屏小组件" : "锁屏小组件");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(17);
+        title.setGravity(Gravity.CENTER);
+        sheet.addView(title, new LinearLayout.LayoutParams(-1, ui.dp(36)));
+
+        TextView status = new TextView(this);
+        status.setTextSize(13);
+        status.setTextColor(0xFFBFC4CC);
+        status.setGravity(Gravity.CENTER);
+        sheet.addView(status, new LinearLayout.LayoutParams(-1, ui.dp(34)));
+
+        SceneWidgets.Item[] choices = SceneWidgets.Item.values();
+        LinearLayout[] cards = new LinearLayout[choices.length];
+        TextView[] captions = new TextView[choices.length];
+        TextView stepsPermission = pillButton("授予运动权限", 0xFF303844, 0xFFEAF3FF);
+        Runnable updateSelection = () -> {
+            status.setText("已用 " + SceneWidgets.occupiedUnits(config.widgets) + " / "
+                    + SceneWidgets.CAPACITY + " 格");
+            for (int i = 0; i < cards.length; i++) {
+                if (cards[i] == null) continue;
+                SceneWidgets.Item item = choices[i];
+                boolean selected = SceneWidgets.contains(config.widgets, item);
+                String label = item.label + " · " + item.units + "×1";
+                captions[i].setText(label + (selected ? "  ✓" : ""));
+                captions[i].setTextColor(selected ? 0xFF9FD0FF : 0xFFE7EAF0);
+                cards[i].setSelected(selected);
+                cards[i].setContentDescription(label + (selected ? "，已添加" : "，添加"));
+            }
+            stepsPermission.setVisibility(SceneWidgets.contains(config.widgets, SceneWidgets.Item.STEPS)
+                    && !hasWidgetStepsPermission() ? View.VISIBLE : View.GONE);
+        };
+        LinearLayout row = null;
+        for (int i = 0; i < choices.length; i++) {
+            if (i % 2 == 0) {
+                row = new LinearLayout(this);
+                LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+                rowParams.topMargin = ui.dp(5);
+                sheet.addView(row, rowParams);
+            }
+            SceneWidgets.Item item = choices[i];
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER);
+            card.setFocusable(true);
+            card.setForeground(ui.itemRipple(16));
+            cards[i] = card;
+            LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, ui.dp(85), 1f);
+            if (i % 2 != 0) cell.setMarginStart(ui.dp(6));
+            row.addView(card, cell);
+            card.addView(SceneWidgetArtwork.preview(this, item, targetScene == Motion.AOD),
+                    new LinearLayout.LayoutParams(-1, ui.dp(57)));
+            TextView caption = new TextView(this);
+            caption.setTextSize(12);
+            caption.setGravity(Gravity.CENTER);
+            caption.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            captions[i] = caption;
+            card.addView(caption, new LinearLayout.LayoutParams(-1, ui.dp(23)));
+            card.setOnClickListener(view -> {
+                int updated = SceneWidgets.toggle(config.widgets, item);
+                if (updated < 0) {
+                    toast("小组件最多占四格，请先移除一个");
+                    return;
+                }
+                config.widgets = updated;
+                mHasUserEdited = true;
+                if (scene == targetScene) previewImage.applyAodClockConfig(config);
+                updateSelection.run();
+            });
+        }
+        LinearLayout.LayoutParams permissionParams = new LinearLayout.LayoutParams(-1, ui.dp(40));
+        permissionParams.topMargin = ui.dp(8);
+        sheet.addView(stepsPermission, permissionParams);
+        stepsPermission.setOnClickListener(v -> {
+            if (hasWidgetStepsPermission()) {
+                updateSelection.run();
+            } else {
+                requestPermissions(new String[]{android.Manifest.permission.ACTIVITY_RECOGNITION},
+                        REQ_WIDGET_STEPS);
+            }
+        });
+
+        TextView hint = new TextView(this);
+        hint.setText("图中为示例数据，点击样式添加或移除。");
+        hint.setTextColor(0xFFBFC4CC);
+        hint.setTextSize(12);
+        hint.setGravity(Gravity.CENTER);
+        sheet.addView(hint, new LinearLayout.LayoutParams(-1, ui.dp(36)));
+
+        BottomSheetController controller = new BottomSheetController(dialog, scrim, sheet, () -> {
+            if (widgetPermissionRefresh == updateSelection) widgetPermissionRefresh = null;
+        });
+        TextView done = pillButton("完成", ui.accentBlue(), 0xFFFFFFFF);
+        done.setOnClickListener(v -> controller.dismissWithAnimation());
+        sheet.addView(done, new LinearLayout.LayoutParams(-1, ui.dp(42)));
+        updateSelection.run();
+        widgetPermissionRefresh = updateSelection;
+        controller.setupAndShow();
+    }
+
+    private Runnable widgetPermissionRefresh;
+
+    private boolean hasWidgetStepsPermission() {
+        return checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQ_WIDGET_STEPS) {
+            if (previewImage != null) previewImage.refreshWidgets();
+            if (widgetPermissionRefresh != null) widgetPermissionRefresh.run();
         }
     }
 
@@ -1197,7 +1355,7 @@ public class EditorActivity extends UiActivity {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0x75000000);
+        root.setBackgroundColor(targetScene == Motion.LOCK ? 0x36000000 : 0x75000000);
         root.setOnClickListener(v -> {
             if (controllerHolder[0] != null) {
                 controllerHolder[0].dismissWithAnimation();
@@ -1246,12 +1404,6 @@ public class EditorActivity extends UiActivity {
         tvTitle.setTextColor(0xFFFFFFFF);
         tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         titleCol.addView(tvTitle);
-
-        TextView tvSub = new TextView(this);
-        tvSub.setText(targetScene == Motion.AOD ? "魅族 Flyme 熄屏个性化 · 独立配置" : "魅族 Flyme 锁屏个性化 · 独立配置");
-        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        tvSub.setTextColor(0xFF8E8E93);
-        titleCol.addView(tvSub);
 
         titleRow.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -1317,102 +1469,17 @@ public class EditorActivity extends UiActivity {
 
         final LinearLayout optionsGroup = new LinearLayout(this);
         optionsGroup.setOrientation(LinearLayout.VERTICAL);
-        optionsGroup.setAlpha(clockConfig.enabled ? 1.0f : 0.4f);
+        optionsGroup.setAlpha(clockConfig.enabled ? 1.0f : 0.65f);
 
-        swEnable.setOnCheckedChangeListener((bv, isChecked) -> {
-            clockConfig.enabled = isChecked;
-            optionsGroup.setAlpha(isChecked ? 1.0f : 0.4f);
-            previewImage.applyAodClockConfig(clockConfig);
-        });
-
-        // ---- 1. 五种官方时钟样式卡片选择器 ----
-        TextView lblStyles = new TextView(this);
-        lblStyles.setText("样式选择");
-        lblStyles.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        lblStyles.setTextColor(0xFFE5E5EA);
-        lblStyles.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        optionsGroup.addView(lblStyles);
-
-        HorizontalScrollView hScroll = new HorizontalScrollView(this);
-        hScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout styleRow = new LinearLayout(this);
-        styleRow.setOrientation(LinearLayout.HORIZONTAL);
-        styleRow.setPadding(0, ui.dp(8), 0, ui.dp(12));
-
-        final FrameLayout[] styleCards = new FrameLayout[ClockSettings.STYLE_COUNT];
-        final String[] styleNames = {"灵动双行", "灵动单行", "纵向拉伸", "极简现代", "典雅衬线"};
-        final String[] fontDescs = {"SFPRO 半窄", "SFPRO 单行", "SixCaps 拉伸", "FlymeVF", "DMSerif 衬线"};
-
-        for (int i = 0; i < ClockSettings.STYLE_COUNT; i++) {
-            final int sIdx = i;
-            FrameLayout card = new FrameLayout(this);
-            card.setClickable(true);
-
-            LinearLayout inner = new LinearLayout(this);
-            inner.setOrientation(LinearLayout.VERTICAL);
-            inner.setGravity(Gravity.CENTER);
-            inner.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(8));
-
-            TextView sample = new TextView(this);
-            sample.setGravity(Gravity.CENTER);
-            sample.setTextColor(0xFFFFFFFF);
-            sample.setIncludeFontPadding(false);
-
-            Typeface tf = FlymeClockView.getTypeface(sIdx, clockConfig.weight);
-            sample.setTypeface(tf);
-
-            if (sIdx == ClockSettings.STYLE_SINGLE_LINE) {
-                sample.setText("09:30");
-                sample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-            } else if (sIdx == ClockSettings.STYLE_VERTICAL_STRETCH) {
-                sample.setText("09\n30");
-                sample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f);
+        final Runnable[] refreshWeight = new Runnable[1];
+        Runnable refreshClockStyles = addClockStylePicker(optionsGroup, clockConfig, () -> {
+            refreshWeight[0].run();
+            if (!swEnable.isChecked()) {
+                swEnable.setChecked(true);
             } else {
-                sample.setText("09\n30");
-                sample.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
-            }
-            inner.addView(sample, new LinearLayout.LayoutParams(-2, ui.dp(44)));
-
-            TextView name = new TextView(this);
-            name.setText(styleNames[sIdx]);
-            name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            name.setTextColor(0xFFFFFFFF);
-            name.setGravity(Gravity.CENTER);
-            inner.addView(name);
-
-            TextView fontTag = new TextView(this);
-            fontTag.setText(fontDescs[sIdx]);
-            fontTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
-            fontTag.setTextColor(0xFF8E8E93);
-            fontTag.setGravity(Gravity.CENTER);
-            inner.addView(fontTag);
-
-            card.addView(inner, new FrameLayout.LayoutParams(-1, -1));
-            card.setClipToOutline(true);
-            card.setForeground(ui.itemRipple(16));
-
-            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(ui.dp(78), ui.dp(94));
-            cardLp.setMarginEnd(ui.dp(8));
-            styleRow.addView(card, cardLp);
-            styleCards[sIdx] = card;
-
-            card.setOnClickListener(v -> {
-                clockConfig.style = sIdx;
-                for (int j = 0; j < ClockSettings.STYLE_COUNT; j++) {
-                    boolean sel = (j == sIdx);
-                    GradientDrawable bg = ui.rounded(sel ? 0x250D84FF : 0xFF2A2A2E, 16);
-                    if (sel) {
-                        bg.setStroke(ui.dp(2), ui.accentBlue());
-                    } else {
-                        bg.setStroke(Math.max(1, ui.dp(0.5f)), 0x14FFFFFF);
-                    }
-                    styleCards[j].setBackground(bg);
-                }
                 previewImage.applyAodClockConfig(clockConfig);
-            });
-        }
-        hScroll.addView(styleRow);
-        optionsGroup.addView(hScroll);
+            }
+        });
 
         // ---- 2. 色彩选择 ----
         TextView lblColor = new TextView(this);
@@ -1420,8 +1487,6 @@ public class EditorActivity extends UiActivity {
         lblColor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         lblColor.setTextColor(0xFFE5E5EA);
         lblColor.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        optionsGroup.addView(lblColor);
-
         LinearLayout colorRow = new LinearLayout(this);
         colorRow.setOrientation(LinearLayout.HORIZONTAL);
         colorRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1463,7 +1528,10 @@ public class EditorActivity extends UiActivity {
                 previewImage.applyAodClockConfig(clockConfig);
             });
         }
-        optionsGroup.addView(colorRow);
+        if (targetScene == Motion.AOD) {
+            optionsGroup.addView(lblColor);
+            optionsGroup.addView(colorRow);
+        }
 
         // ---- 3. 大小缩放 ----
         LinearLayout scaleHeader = new LinearLayout(this);
@@ -1482,22 +1550,16 @@ public class EditorActivity extends UiActivity {
         scaleHeader.addView(tvScaleVal, new LinearLayout.LayoutParams(-2, -2));
         optionsGroup.addView(scaleHeader);
 
-        final SeekBar sbScale = new SeekBar(this);
+        final PillSeekBar sbScale = new PillSeekBar(this);
+        sbScale.setContentDescription(lblScale.getText());
         sbScale.setMax(70);
         int curScaleProg = Math.round((clockConfig.scale - 0.70f) * 100f);
         sbScale.setProgress(Math.max(0, Math.min(70, curScaleProg)));
-        ui.styleSeekBar(sbScale);
-        sbScale.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (!fromUser) return;
-                float scale = 0.70f + (progress / 100f);
-                clockConfig.scale = scale;
-                tvScaleVal.setText(String.format(java.util.Locale.US, "%.2fx", scale));
-                previewImage.applyAodClockConfig(clockConfig);
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        sbScale.setOnUserProgressChanged(progress -> {
+            float scale = 0.70f + (progress / 100f);
+            clockConfig.scale = scale;
+            tvScaleVal.setText(String.format(java.util.Locale.US, "%.2fx", scale));
+            previewImage.applyAodClockConfig(clockConfig);
         });
         LinearLayout.LayoutParams sbLp1 = new LinearLayout.LayoutParams(-1, -2);
         sbLp1.topMargin = ui.dp(4);
@@ -1508,7 +1570,7 @@ public class EditorActivity extends UiActivity {
         LinearLayout weightHeader = new LinearLayout(this);
         weightHeader.setOrientation(LinearLayout.HORIZONTAL);
         TextView lblWeight = new TextView(this);
-        lblWeight.setText("字体粗细 (字重)");
+        lblWeight.setText("字体粗细");
         lblWeight.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         lblWeight.setTextColor(0xFFE5E5EA);
         lblWeight.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -1517,31 +1579,49 @@ public class EditorActivity extends UiActivity {
         final TextView tvWeightVal = new TextView(this);
         tvWeightVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         tvWeightVal.setTextColor(0xFF8E8E93);
-        tvWeightVal.setText(clockConfig.weight + (clockConfig.weight <= 300 ? " (轻盈)" : clockConfig.weight >= 700 ? " (加粗)" : " (标准)"));
         weightHeader.addView(tvWeightVal, new LinearLayout.LayoutParams(-2, -2));
         optionsGroup.addView(weightHeader);
 
-        final SeekBar sbWeight = new SeekBar(this);
-        sbWeight.setMax(650);
-        sbWeight.setProgress(Math.max(0, Math.min(650, clockConfig.weight - 250)));
-        ui.styleSeekBar(sbWeight);
-        sbWeight.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (!fromUser) return;
-                int weight = 250 + progress;
-                clockConfig.weight = weight;
-                String desc = weight <= 300 ? " (轻盈)" : weight >= 700 ? " (加粗)" : " (标准)";
-                tvWeightVal.setText(weight + desc);
-                previewImage.applyAodClockConfig(clockConfig);
+        final PillSeekBar sbWeight = new PillSeekBar(this);
+        sbWeight.setContentDescription(lblWeight.getText());
+        final String[] weightSteps = {"细", "标准", "粗"};
+        final int[] weightStepValues = {300, 500, 700};
+        refreshWeight[0] = () -> {
+            int style = clockConfig.style;
+            boolean adjustable = ClockSettings.canAdjustWeight(style);
+            sbWeight.setVisibility(adjustable ? View.VISIBLE : View.GONE);
+            if (!adjustable) {
+                tvWeightVal.setText("固定字重");
+            } else if (ClockSettings.hasWeightSteps(style)) {
+                int step = clockConfig.weight < 350 ? 0 : clockConfig.weight > 600 ? 2 : 1;
+                sbWeight.setMax(2);
+                sbWeight.setProgress(step);
+                tvWeightVal.setText(weightSteps[step]);
+            } else {
+                int minimum = ClockSettings.minimumWeight(style);
+                int maximum = ClockSettings.maximumWeight(style);
+                int weight = Math.max(minimum, Math.min(maximum, clockConfig.weight));
+                sbWeight.setMax(maximum - minimum);
+                sbWeight.setProgress(weight - minimum);
+                tvWeightVal.setText(Integer.toString(weight));
             }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        };
+        sbWeight.setOnUserProgressChanged(progress -> {
+            boolean stepped = ClockSettings.hasWeightSteps(clockConfig.style);
+            int weight = stepped ? weightStepValues[progress]
+                    : ClockSettings.minimumWeight(clockConfig.style) + progress;
+            clockConfig.weight = weight;
+            tvWeightVal.setText(stepped ? weightSteps[progress] : Integer.toString(weight));
+            previewImage.applyAodClockConfig(clockConfig);
         });
         LinearLayout.LayoutParams sbLp2 = new LinearLayout.LayoutParams(-1, -2);
         sbLp2.topMargin = ui.dp(4);
         sbLp2.bottomMargin = ui.dp(10);
         optionsGroup.addView(sbWeight, sbLp2);
+        if (targetScene == Motion.LOCK) {
+            optionsGroup.addView(lblColor);
+            optionsGroup.addView(colorRow);
+        }
 
         // ---- 5. 垂直位置微调 ----
         LinearLayout offsetHeader = new LinearLayout(this);
@@ -1560,26 +1640,33 @@ public class EditorActivity extends UiActivity {
         offsetHeader.addView(tvOffsetVal, new LinearLayout.LayoutParams(-2, -2));
         optionsGroup.addView(offsetHeader);
 
-        final SeekBar sbOffset = new SeekBar(this);
-        sbOffset.setMax(80);
-        sbOffset.setProgress(Math.max(0, Math.min(80, clockConfig.offsetY + 40)));
-        ui.styleSeekBar(sbOffset);
-        sbOffset.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (!fromUser) return;
-                int offset = progress - 40;
-                clockConfig.offsetY = offset;
-                tvOffsetVal.setText(offset == 0 ? "0dp (圆心)" : (offset > 0 ? "+" : "") + offset + "dp");
-                previewImage.applyAodClockConfig(clockConfig);
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        final PillSeekBar sbOffset = new PillSeekBar(this);
+        sbOffset.setContentDescription(lblOffset.getText());
+        int offsetLimit = ClockSettings.VERTICAL_OFFSET_LIMIT_DP;
+        sbOffset.setMax(2 * offsetLimit);
+        sbOffset.setProgress(clockConfig.offsetY + offsetLimit);
+        sbOffset.setOnUserProgressChanged(progress -> {
+            int offset = progress - offsetLimit;
+            clockConfig.offsetY = offset;
+            tvOffsetVal.setText(offset == 0 ? "0dp (圆心)" : (offset > 0 ? "+" : "") + offset + "dp");
+            previewImage.applyAodClockConfig(clockConfig);
         });
         LinearLayout.LayoutParams sbLp3 = new LinearLayout.LayoutParams(-1, -2);
         sbLp3.topMargin = ui.dp(4);
         sbLp3.bottomMargin = ui.dp(10);
         optionsGroup.addView(sbOffset, sbLp3);
+
+        sbScale.setEnabled(clockConfig.enabled);
+        sbWeight.setEnabled(clockConfig.enabled);
+        sbOffset.setEnabled(clockConfig.enabled);
+        swEnable.setOnCheckedChangeListener((view, enabled) -> {
+            clockConfig.enabled = enabled;
+            optionsGroup.setAlpha(enabled ? 1.0f : 0.65f);
+            sbScale.setEnabled(enabled);
+            sbWeight.setEnabled(enabled);
+            sbOffset.setEnabled(enabled);
+            previewImage.applyAodClockConfig(clockConfig);
+        });
 
         // ---- 6. 农历开关 ----
         LinearLayout lunarRow = new LinearLayout(this);
@@ -1621,9 +1708,6 @@ public class EditorActivity extends UiActivity {
         // 恢复默认按钮逻辑
         tvReset.setOnClickListener(v -> {
             ClockSettings.Config def = new ClockSettings.Config();
-            clockConfig.enabled = def.enabled;
-            swEnable.setChecked(def.enabled);
-            optionsGroup.setAlpha(def.enabled ? 1.0f : 0.4f);
             clockConfig.style = def.style;
             clockConfig.color = def.color;
             clockConfig.scale = def.scale;
@@ -1633,16 +1717,7 @@ public class EditorActivity extends UiActivity {
             previewImage.applyAodClockConfig(clockConfig);
 
             // 刷新卡片与颜色状态
-            for (int j = 0; j < ClockSettings.STYLE_COUNT; j++) {
-                boolean sel = (j == clockConfig.style);
-                GradientDrawable bg = ui.rounded(sel ? 0x250D84FF : 0xFF28282C, 16);
-                if (sel) {
-                    bg.setStroke(ui.dp(2), ui.accentBlue());
-                } else {
-                    bg.setStroke(Math.max(1, ui.dp(0.5f)), 0x14FFFFFF);
-                }
-                styleCards[j].setBackground(bg);
-            }
+            refreshClockStyles.run();
             for (int j = 0; j < pickers.size(); j++) {
                 boolean sel = (ClockSettings.PRESET_COLORS[j] == clockConfig.color);
                 if (sel) {
@@ -1657,25 +1732,16 @@ public class EditorActivity extends UiActivity {
             }
             sbScale.setProgress(30);
             tvScaleVal.setText("1.00x");
-            sbWeight.setProgress(250);
-            tvWeightVal.setText("500 (标准)");
-            sbOffset.setProgress(40);
+            refreshWeight[0].run();
+            sbOffset.setProgress(def.offsetY + offsetLimit);
             tvOffsetVal.setText("0dp (圆心)");
             swLunar.setChecked(false);
-            toast("已恢复为 Flyme 官方默认时钟样式");
+            toast("已恢复默认时间样式");
         });
 
         // 初始化卡片边框与色彩圆环
-        for (int j = 0; j < ClockSettings.STYLE_COUNT; j++) {
-            boolean sel = (j == clockConfig.style);
-            GradientDrawable bg = ui.rounded(sel ? 0x250D84FF : 0xFF28282C, 16);
-            if (sel) {
-                bg.setStroke(ui.dp(2), ui.accentBlue());
-            } else {
-                bg.setStroke(Math.max(1, ui.dp(0.5f)), 0x14FFFFFF);
-            }
-            styleCards[j].setBackground(bg);
-        }
+        refreshClockStyles.run();
+        refreshWeight[0].run();
         for (int j = 0; j < pickers.size(); j++) {
             boolean sel = (ClockSettings.PRESET_COLORS[j] == clockConfig.color);
             if (sel) {
@@ -1692,6 +1758,120 @@ public class EditorActivity extends UiActivity {
         BottomSheetController controller = new BottomSheetController(dialog, root, sheet, null);
         controllerHolder[0] = controller;
         controller.setupAndShow();
+    }
+
+    private Runnable addClockStylePicker(LinearLayout options, ClockSettings.Config config, Runnable onSelected) {
+        final int columns = 3;
+        final int cardGap = ui.dp(8);
+        final int cardHeight = ui.dp(106);
+        int[][] groups = {ClockSettings.FEATURED_STYLES, ClockSettings.DIGITAL_STYLES, ClockSettings.DIAL_STYLES};
+        String[] groupNames = {"特色时钟", "数字时钟", "指针表盘"};
+        TextView[] tabs = new TextView[groups.length];
+        LinearLayout[] grids = new LinearLayout[groups.length];
+        View[] cards = new View[ClockSettings.STYLE_COUNT];
+
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+        tabRow.setBackground(ui.rounded(0xFF25252B, 14));
+        options.addView(tabRow, new LinearLayout.LayoutParams(-1, ui.dp(42)));
+        FrameLayout deck = new FrameLayout(this);
+        LinearLayout.LayoutParams deckLp = new LinearLayout.LayoutParams(-1, -2);
+        deckLp.topMargin = ui.dp(10);
+        deckLp.bottomMargin = ui.dp(12);
+        options.addView(deck, deckLp);
+
+        java.util.function.IntConsumer revealGroup = index -> {
+            for (int i = 0; i < groups.length; i++) {
+                tabs[i].setSelected(i == index);
+                grids[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+            }
+        };
+        for (int group = 0; group < groups.length; group++) {
+            final int index = group;
+            TextView tab = new TextView(this);
+            tab.setText(groupNames[group]);
+            tab.setGravity(Gravity.CENTER);
+            tab.setTextSize(13f);
+            tab.setTextColor(0xFFF3F4F7);
+            StateListDrawable tabBackground = new StateListDrawable();
+            tabBackground.addState(new int[]{android.R.attr.state_selected}, ui.rounded(0xFF3B455A, 11));
+            tabBackground.addState(new int[0], ui.rounded(Color.TRANSPARENT, 11));
+            tab.setBackground(tabBackground);
+            tab.setFocusable(true);
+            tab.setOnClickListener(v -> revealGroup.accept(index));
+            tabs[group] = tab;
+            tabRow.addView(tab, new LinearLayout.LayoutParams(0, -1, 1));
+
+            LinearLayout grid = new LinearLayout(this);
+            grid.setOrientation(LinearLayout.VERTICAL);
+            grid.setVisibility(View.GONE);
+            grids[group] = grid;
+            deck.addView(grid, new FrameLayout.LayoutParams(-1, -2));
+            int[] styles = groups[group];
+            LinearLayout row = null;
+            int cellCount = ((styles.length + columns - 1) / columns) * columns;
+            for (int cell = 0; cell < cellCount; cell++) {
+                int column = cell % columns;
+                if (column == 0) {
+                    row = new LinearLayout(this);
+                    LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, cardHeight);
+                    rowLp.topMargin = cell == 0 ? 0 : cardGap;
+                    grid.addView(row, rowLp);
+                }
+                LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(0, -1, 1);
+                if (column > 0) cardLp.setMarginStart(cardGap);
+                if (cell >= styles.length) {
+                    row.addView(new Space(this), cardLp);
+                    continue;
+                }
+                int id = styles[cell];
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setGravity(Gravity.CENTER);
+                card.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6));
+                card.setContentDescription(ClockSettings.getStyleName(id));
+                card.setFocusable(true);
+                card.setForeground(ui.itemRipple(16));
+
+                StateListDrawable background = new StateListDrawable();
+                GradientDrawable selected = ui.rounded(0xFF25354D, 16);
+                selected.setStroke(ui.dp(2), ui.accentBlue());
+                background.addState(new int[]{android.R.attr.state_selected}, selected);
+                background.addState(new int[0], ui.rounded(0xFF292930, 16));
+                card.setBackground(background);
+
+                ClockFaceView sample = new ClockFaceView(this);
+                sample.applyStyle(id, config.weight, 0xFFF8FAFD);
+                sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                card.addView(sample, new LinearLayout.LayoutParams(-1, 0, 1));
+                TextView name = new TextView(this);
+                name.setText(ClockSettings.getStyleName(id));
+                name.setTextColor(0xFFF3F4F7);
+                name.setTextSize(11f);
+                name.setGravity(Gravity.CENTER);
+                name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                card.addView(name, new LinearLayout.LayoutParams(-1, ui.dp(23)));
+
+                row.addView(card, cardLp);
+                cards[id] = card;
+                card.setOnClickListener(v -> {
+                    config.style = id;
+                    for (View item : cards) item.setSelected(item == card);
+                    onSelected.run();
+                });
+            }
+        }
+        return () -> {
+            int selectedGroup = 1;
+            for (int group = 0; group < groups.length; group++) {
+                for (int id : groups[group]) {
+                    boolean checked = id == config.style;
+                    cards[id].setSelected(checked);
+                    if (checked) selectedGroup = group;
+                }
+            }
+            revealGroup.accept(selectedGroup);
+        };
     }
 
     private LinearLayout addRoundButton(String label, String[] iconNames, int iconTint,
@@ -1748,6 +1928,9 @@ public class EditorActivity extends UiActivity {
                     String res = n.substring(6);
                     if ("ic_crop".equals(res)) {
                         return getResources().getDrawable(R.drawable.ic_crop, null);
+                    }
+                    if ("ic_scene_widgets".equals(res)) {
+                        return getDrawable(R.drawable.ic_scene_widgets);
                     }
                     continue;
                 }
@@ -2179,8 +2362,8 @@ public class EditorActivity extends UiActivity {
         SeekBar vertical = addAodPositionSlider(sheet, "垂直位置", true);
         reset.setOnClickListener(v -> {
             updateAodPosition(0);
-            horizontal.setProgress(0);
-            vertical.setProgress(0);
+            horizontal.setProgress(-aodPositionMinimum(false));
+            vertical.setProgress(-aodPositionMinimum(true));
         });
 
         BottomSheetController controller = new BottomSheetController(
@@ -2215,19 +2398,19 @@ public class EditorActivity extends UiActivity {
         int position = currentAodPosition();
         float offset = vertical ? -AodStyleSettings.positionY(position) : AodStyleSettings.positionX(position);
 
-        SeekBar slider = new SeekBar(this);
-        slider.setMin(Math.round((defaultOffset - centerLimit) * units));
-        slider.setMax(Math.round((defaultOffset + centerLimit) * units));
-        slider.setProgress(Math.round(offset * units));
+        // HyperOS treats slider progress zero as its lower edge for haptic feedback.
+        int minimum = aodPositionMinimum(vertical);
+        PillSeekBar slider = new PillSeekBar(this);
+        slider.setMax(Math.round((defaultOffset + centerLimit) * units) - minimum);
+        slider.setProgress(Math.round(offset * units) - minimum);
         slider.setKeyProgressIncrement(Math.max(1, Math.round(units / Math.max(1f, axisDp))));
         slider.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         slider.setContentDescription(label);
-        ui.styleSeekBar(slider);
         offsetLabel.setText(formatAodPositionOffset(offset, axisDp));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                float newOffset = progress / units;
+                float newOffset = (progress + minimum) / units;
                 offsetLabel.setText(formatAodPositionOffset(newOffset, axisDp));
                 if (!fromUser) return;
                 int current = currentAodPosition();
@@ -2246,10 +2429,15 @@ public class EditorActivity extends UiActivity {
                 previewImage.setAodPositionGuidesVisible(false);
             }
         });
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, ui.dp(44));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = ui.dp(4);
         sheet.addView(slider, params);
         return slider;
+    }
+
+    private static int aodPositionMinimum(boolean vertical) {
+        float defaultOffset = vertical ? Motion.AOD_Y : 0f;
+        return Math.round((defaultOffset - AodStyleSettings.CENTER_LIMIT) * AodStyleSettings.POSITION_UNITS);
     }
 
     private static String formatAodPositionOffset(float offset, float axisDp) {

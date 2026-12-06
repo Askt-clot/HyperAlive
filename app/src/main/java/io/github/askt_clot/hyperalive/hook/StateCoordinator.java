@@ -957,12 +957,12 @@ public final class StateCoordinator {
     }
 
     /** Called for the actual primary PowerGroup wake edge, even if the early wake gate missed it. */
-    public static synchronized void onPrimaryDisplayAwake(boolean biometric) {
+    public static synchronized void onPrimaryDisplayAwake() {
         final long sequence = ++sPrimaryWakeSequence;
         final long sleepAt = propGetLong(PROP_SLEEP_AT, 0L);
         if (sleepAt <= 0 || sleepAt < propGetLong(PROP_WAKE_AT, 0L)) return;
         if (isLockWallpaperActiveFast()) {
-            dispatchPrimaryWake(biometric);
+            onWakeIntent();
             return;
         }
         final long ownerEpoch = sOwnershipEpoch.get();
@@ -979,14 +979,9 @@ public final class StateCoordinator {
                         || ownerEpoch != sOwnershipEpoch.get() || sleepAt != propGetLong(PROP_SLEEP_AT, 0L)
                         || !isSleepingActive() || !isLockWallpaperActiveFast()) return;
                 HookUtils.log("锁屏壁纸归属已核验，补发主屏唤醒");
-                dispatchPrimaryWake(biometric);
+                onWakeIntent();
             }
         });
-    }
-
-    private static void dispatchPrimaryWake(boolean biometric) {
-        if (biometric) onBiometricWakeIntent();
-        else onWakeIntent();
     }
 
     public static synchronized void onWakeIntent() {
@@ -1515,6 +1510,7 @@ public final class StateCoordinator {
     }
 
     public static void broadcastMode(Context ctx, int mode, String state) {
+        if (mode == TransitionPolicy.HOME) ForegroundTaskWatcher.publishBeforeHomeMode(ctx);
         Intent i = new Intent(ACTION_MODE);
         i.setPackage(HookUtils.PKG_SELF);
         i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);

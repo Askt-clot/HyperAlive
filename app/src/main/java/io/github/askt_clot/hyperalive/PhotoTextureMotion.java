@@ -1,7 +1,3 @@
-/*
- * Design or implementation reference: OpenAlive (app/java/org/aliveclean/TextureMotion.java).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 /** Advance the two OpenAlive glass effects from the current visual sample. */

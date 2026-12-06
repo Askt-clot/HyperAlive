@@ -16,19 +16,40 @@ import android.util.Log;
  *   - 颜色：默认 0xFFFFFFFF（纯白），支持预设色彩或任意 HEX
  *   - 缩放倍率：0.7f ~ 1.4f（默认 1.0f）
  *   - 可变字重：250 ~ 900（默认 500）
- *   - 垂直高度偏移：-40dp ~ +40dp（默认 0dp，基准为启航圆心 33.5% 高度）
+ *   - 垂直高度偏移：-120dp ~ +120dp（默认 0dp，基准为启航圆心 33.5% 高度）
  *   - 农历显示开关：AOD 默认关闭，锁屏默认开启
  */
 public class ClockSettings {
 
     private static final String TAG = "ClockSettings";
+    static final int VERTICAL_OFFSET_LIMIT_DP = 120;
 
     public static final int STYLE_DOUBLE_STACK = 0;      // 灵动双行（经典，官方半窄体 SFPRO）
     public static final int STYLE_SINGLE_LINE = 1;       // 灵动单行（水平居中 HH:mm，官方半窄体 SFPRO）
     public static final int STYLE_VERTICAL_STRETCH = 2;  // 纵向拉伸（Flyme 标志性高挑拉伸字体 SixCaps）
     public static final int STYLE_DISTINCTIVE_SELF = 3;  // 极简现代（Flyme 现代无衬线大字 FlymeNumber）
     public static final int STYLE_SERIF = 4;             // 典雅衬线（Flyme 艺术衬线时钟 DMSerifDisplay）
-    public static final int STYLE_COUNT = 5;
+    static final int STYLE_PHOTO_FRAME = 5;
+    static final int STYLE_TALL_DIGITS = 6;
+    static final int STYLE_ASYMMETRIC_DIGITS = 7;
+    static final int STYLE_PLAYFUL_DIGITS = 8;
+    static final int STYLE_DM_SANS = 9;
+    static final int STYLE_BALOO = 10;
+    static final int STYLE_MONOTON = 11;
+    static final int STYLE_AUDIOWIDE = 12;
+    static final int STYLE_BEBAS = 13;
+    static final int STYLE_TICK_DIAL = 14;
+    static final int STYLE_NUMBERED_DIAL = 15;
+    public static final int STYLE_COUNT = STYLE_NUMBERED_DIAL + 1;
+
+    static final int[] FEATURED_STYLES = {
+            STYLE_PHOTO_FRAME, STYLE_TALL_DIGITS, STYLE_ASYMMETRIC_DIGITS, STYLE_PLAYFUL_DIGITS
+    };
+    static final int[] DIGITAL_STYLES = {
+            STYLE_DOUBLE_STACK, STYLE_SINGLE_LINE, STYLE_VERTICAL_STRETCH, STYLE_DISTINCTIVE_SELF,
+            STYLE_DM_SANS, STYLE_BALOO, STYLE_SERIF, STYLE_MONOTON, STYLE_AUDIOWIDE, STYLE_BEBAS
+    };
+    static final int[] DIAL_STYLES = {STYLE_TICK_DIAL, STYLE_NUMBERED_DIAL};
 
     public static final String PREF_NAME = "qihang_clock";
     public static final String KEY_CLOCK_ENABLED = "clock_enabled";
@@ -47,6 +68,7 @@ public class ClockSettings {
     public static final String KEY_AOD_WEIGHT = "aod_clock_weight";
     public static final String KEY_AOD_OFFSET_Y = "aod_clock_offset_y";
     public static final String KEY_AOD_SHOW_LUNAR = "aod_clock_show_lunar";
+    public static final String KEY_AOD_WIDGETS = "aod_widgets";
 
     // 锁屏（LOCK）独立配置键
     public static final String KEY_LOCK_CLOCK_ENABLED = "lock_clock_enabled";
@@ -56,6 +78,7 @@ public class ClockSettings {
     public static final String KEY_LOCK_WEIGHT = "lock_clock_weight";
     public static final String KEY_LOCK_OFFSET_Y = "lock_clock_offset_y";
     public static final String KEY_LOCK_SHOW_LUNAR = "lock_clock_show_lunar";
+    public static final String KEY_LOCK_WIDGETS = "lock_widgets";
 
     public static final String ACTION_STYLE_CHANGED = "io.github.askt_clot.hyperalive.CLOCK_STYLE_CHANGED";
     public static final String PROVIDER_URI = "content://io.github.askt_clot.hyperalive.clockconfig";
@@ -82,6 +105,7 @@ public class ClockSettings {
         public int weight = 500;
         public int offsetY = 0;
         public boolean showLunar = false; // 魅族官方 AOD 熄屏默认关闭农历，只显示「月日 + 星期」
+        public int widgets;
 
         public boolean isSameStyle(Config o) {
             if (o == null) return false;
@@ -103,6 +127,7 @@ public class ClockSettings {
             c.weight = this.weight;
             c.offsetY = this.offsetY;
             c.showLunar = this.showLunar;
+            c.widgets = this.widgets;
             return c;
         }
     }
@@ -133,6 +158,7 @@ public class ClockSettings {
                 c.weight = sp.getInt(KEY_AOD_WEIGHT, defWeight);
                 c.offsetY = sp.getInt(KEY_AOD_OFFSET_Y, defOffset);
                 c.showLunar = sp.getBoolean(KEY_AOD_SHOW_LUNAR, defLunar);
+                c.widgets = SceneWidgets.normalize(sp.getInt(KEY_AOD_WIDGETS, 0));
             } catch (Throwable ignored) {
             }
         }
@@ -161,6 +187,7 @@ public class ClockSettings {
                 c.weight = sp.getInt(KEY_LOCK_WEIGHT, defWeight);
                 c.offsetY = sp.getInt(KEY_LOCK_OFFSET_Y, defOffset);
                 c.showLunar = sp.getBoolean(KEY_LOCK_SHOW_LUNAR, defLunar);
+                c.widgets = SceneWidgets.normalize(sp.getInt(KEY_LOCK_WIDGETS, 0));
             } catch (Throwable ignored) {
             }
         }
@@ -278,6 +305,7 @@ public class ClockSettings {
         c.weight = b.getInt(kWeight, defWeight);
         c.offsetY = b.getInt(kOffset, defOffset);
         c.showLunar = b.getBoolean(kLunar, defLunar);
+        c.widgets = SceneWidgets.normalize(b.getInt(aod ? KEY_AOD_WIDGETS : KEY_LOCK_WIDGETS, 0));
         return c;
     }
 
@@ -298,6 +326,7 @@ public class ClockSettings {
         c.weight = intent.getIntExtra(KEY_AOD_WEIGHT, defWeight);
         c.offsetY = intent.getIntExtra(KEY_AOD_OFFSET_Y, defOffset);
         c.showLunar = intent.getBooleanExtra(KEY_AOD_SHOW_LUNAR, defLunar);
+        c.widgets = SceneWidgets.normalize(intent.getIntExtra(KEY_AOD_WIDGETS, 0));
         return c;
     }
 
@@ -318,6 +347,7 @@ public class ClockSettings {
         c.weight = intent.getIntExtra(KEY_LOCK_WEIGHT, defWeight);
         c.offsetY = intent.getIntExtra(KEY_LOCK_OFFSET_Y, defOffset);
         c.showLunar = intent.getBooleanExtra(KEY_LOCK_SHOW_LUNAR, defLunar);
+        c.widgets = SceneWidgets.normalize(intent.getIntExtra(KEY_LOCK_WIDGETS, 0));
         return c;
     }
 
@@ -354,7 +384,8 @@ public class ClockSettings {
                             .putFloat(KEY_AOD_SCALE, aod.scale)
                             .putInt(KEY_AOD_WEIGHT, aod.weight)
                             .putInt(KEY_AOD_OFFSET_Y, aod.offsetY)
-                            .putBoolean(KEY_AOD_SHOW_LUNAR, aod.showLunar);
+                            .putBoolean(KEY_AOD_SHOW_LUNAR, aod.showLunar)
+                            .putInt(KEY_AOD_WIDGETS, SceneWidgets.normalize(aod.widgets));
                 }
                 if (lock != null) {
                     edSafe.putBoolean(KEY_LOCK_CLOCK_ENABLED, lock.enabled)
@@ -363,7 +394,8 @@ public class ClockSettings {
                             .putFloat(KEY_LOCK_SCALE, lock.scale)
                             .putInt(KEY_LOCK_WEIGHT, lock.weight)
                             .putInt(KEY_LOCK_OFFSET_Y, lock.offsetY)
-                            .putBoolean(KEY_LOCK_SHOW_LUNAR, lock.showLunar);
+                            .putBoolean(KEY_LOCK_SHOW_LUNAR, lock.showLunar)
+                            .putInt(KEY_LOCK_WIDGETS, SceneWidgets.normalize(lock.widgets));
                 }
                 deOk = edSafe.commit();
             }
@@ -387,7 +419,8 @@ public class ClockSettings {
                         .putFloat(KEY_AOD_SCALE, aod.scale)
                         .putInt(KEY_AOD_WEIGHT, aod.weight)
                         .putInt(KEY_AOD_OFFSET_Y, aod.offsetY)
-                        .putBoolean(KEY_AOD_SHOW_LUNAR, aod.showLunar);
+                        .putBoolean(KEY_AOD_SHOW_LUNAR, aod.showLunar)
+                        .putInt(KEY_AOD_WIDGETS, SceneWidgets.normalize(aod.widgets));
             }
             if (lock != null) {
                 ed.putBoolean(KEY_LOCK_CLOCK_ENABLED, lock.enabled)
@@ -396,7 +429,8 @@ public class ClockSettings {
                         .putFloat(KEY_LOCK_SCALE, lock.scale)
                         .putInt(KEY_LOCK_WEIGHT, lock.weight)
                         .putInt(KEY_LOCK_OFFSET_Y, lock.offsetY)
-                        .putBoolean(KEY_LOCK_SHOW_LUNAR, lock.showLunar);
+                        .putBoolean(KEY_LOCK_SHOW_LUNAR, lock.showLunar)
+                        .putInt(KEY_LOCK_WIDGETS, SceneWidgets.normalize(lock.widgets));
             }
             ceOk = ed.commit();
         } catch (Throwable t) {
@@ -437,6 +471,7 @@ public class ClockSettings {
                     i.putExtra(KEY_AOD_WEIGHT, aod.weight);
                     i.putExtra(KEY_AOD_OFFSET_Y, aod.offsetY);
                     i.putExtra(KEY_AOD_SHOW_LUNAR, aod.showLunar);
+                    i.putExtra(KEY_AOD_WIDGETS, SceneWidgets.normalize(aod.widgets));
                 }
                 if (lock != null) {
                     i.putExtra(KEY_LOCK_CLOCK_ENABLED, lock.enabled);
@@ -446,6 +481,7 @@ public class ClockSettings {
                     i.putExtra(KEY_LOCK_WEIGHT, lock.weight);
                     i.putExtra(KEY_LOCK_OFFSET_Y, lock.offsetY);
                     i.putExtra(KEY_LOCK_SHOW_LUNAR, lock.showLunar);
+                    i.putExtra(KEY_LOCK_WIDGETS, SceneWidgets.normalize(lock.widgets));
                 }
                 i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
                 ctx.sendBroadcast(i);
@@ -482,9 +518,76 @@ public class ClockSettings {
                 return "极简现代";
             case STYLE_SERIF:
                 return "典雅衬线";
+            case STYLE_PHOTO_FRAME:
+                return "多彩相框";
+            case STYLE_TALL_DIGITS:
+                return "摩登时代";
+            case STYLE_ASYMMETRIC_DIGITS:
+                return "个性自我";
+            case STYLE_PLAYFUL_DIGITS:
+                return "缤纷乐园";
+            case STYLE_DM_SANS:
+                return "DM Sans";
+            case STYLE_BALOO:
+                return "Baloo 2";
+            case STYLE_MONOTON:
+                return "Monoton";
+            case STYLE_AUDIOWIDE:
+                return "Audiowide";
+            case STYLE_BEBAS:
+                return "Bebas Neue";
+            case STYLE_TICK_DIAL:
+                return "刻度表盘";
+            case STYLE_NUMBERED_DIAL:
+                return "数字表盘";
             default:
                 return "灵动双行（经典）";
         }
+    }
+
+    static boolean usesDrawnFace(int style) {
+        return (style >= STYLE_PHOTO_FRAME && style <= STYLE_PLAYFUL_DIGITS)
+                || style == STYLE_TICK_DIAL || style == STYLE_NUMBERED_DIAL;
+    }
+
+    static boolean hasWeightSteps(int style) {
+        return style == STYLE_DOUBLE_STACK || style == STYLE_SINGLE_LINE;
+    }
+
+    static boolean canAdjustWeight(int style) {
+        return hasWeightSteps(style) || weightAxis(style, 500) != null;
+    }
+
+    static int minimumWeight(int style) {
+        return style == STYLE_PLAYFUL_DIGITS || style == STYLE_BALOO ? 400 : 250;
+    }
+
+    static int maximumWeight(int style) {
+        return style == STYLE_PLAYFUL_DIGITS || style == STYLE_BALOO ? 800 : 900;
+    }
+
+    static String weightAxis(int style, int weight) {
+        int axis = Math.max(minimumWeight(style), Math.min(maximumWeight(style), weight));
+        switch (style) {
+            case STYLE_BEBAS:
+                axis = Math.round((axis - 250) * 100f / 650f);
+                break;
+            case STYLE_SERIF:
+                // Keep the default near the stock medium instance.
+                axis = axis < 500 ? 100 + Math.round((axis - 250) * 0.8f)
+                        : 300 + Math.round((axis - 500) * 1.5f);
+                break;
+            case STYLE_DISTINCTIVE_SELF:
+            case STYLE_PHOTO_FRAME:
+            case STYLE_ASYMMETRIC_DIGITS:
+            case STYLE_PLAYFUL_DIGITS:
+            case STYLE_DM_SANS:
+            case STYLE_BALOO:
+                break;
+            default:
+                return null;
+        }
+        return "'wght' " + axis;
     }
 
     public static String getStyleFontDesc(int style) {
@@ -493,11 +596,24 @@ public class ClockSettings {
             case STYLE_SINGLE_LINE:
                 return "魅族半窄体 SFPRO";
             case STYLE_VERTICAL_STRETCH:
+            case STYLE_TALL_DIGITS:
                 return "魅族拉伸 SixCaps";
             case STYLE_DISTINCTIVE_SELF:
+            case STYLE_PHOTO_FRAME:
+            case STYLE_ASYMMETRIC_DIGITS:
                 return "魅族现代 FlymeNumber";
             case STYLE_SERIF:
                 return "魅族艺术 DMSerif";
+            case STYLE_PLAYFUL_DIGITS:
+            case STYLE_BALOO:
+                return "Baloo 2";
+            case STYLE_DM_SANS:
+            case STYLE_MONOTON:
+            case STYLE_AUDIOWIDE:
+            case STYLE_BEBAS:
+            case STYLE_TICK_DIAL:
+            case STYLE_NUMBERED_DIAL:
+                return getStyleName(style);
             default:
                 return "魅族半窄体 SFPRO";
         }

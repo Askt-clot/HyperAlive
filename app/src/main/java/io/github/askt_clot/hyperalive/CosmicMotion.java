@@ -1,7 +1,3 @@
-/*
- * Contains code adapted from OpenAlive (org.aliveclean.CosmicMotion).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 import android.content.res.AssetManager;
@@ -131,6 +127,7 @@ final class CosmicMotion implements WallpaperMotion {
         if(freezeScene)transitionTime.pause();
     }
     public boolean active(){return transitioning;}
+    public boolean sceneTransitionRunning(){return transitioning;}
     public void finishScene(){
         System.arraycopy(states[mode],0,values,0,SIZE);
         transitioning=false;

@@ -1,7 +1,3 @@
-/*
- * Contains code adapted from OpenAlive (org.aliveclean.StereoMotion).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 /** Original gyro-vector displacement and .87/1 scene crop, on the render thread. */
@@ -113,5 +109,6 @@ final class StereoMotion implements WallpaperMotion {
         last=-1;sensorStamp=-1;sensorAge=1;rx=ry=rz=0;quiet=1;
         if(freezeScene)sceneTime.pause();
     }
+    public synchronized boolean sceneTransitionRunning(){return durationMs>0;}
     public synchronized boolean active(){return durationMs>0||moving||x!=0||y!=0;}
 }

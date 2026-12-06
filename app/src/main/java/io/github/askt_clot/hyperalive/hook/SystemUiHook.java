@@ -83,6 +83,7 @@ public final class SystemUiHook {
         HookUtils.hookAll(cl, "com.android.keyguard.screenfade.DisplayStateShaderController", "setScreenFadeToSf", blockShaderFade);
 
         installClockDrawGate(cl);
+        installNotificationClockHook(cl);
 
         // 2.9 监听屏下指纹图标 (GXZW / FOD) 显隐
         try {
@@ -120,31 +121,7 @@ public final class SystemUiHook {
             HookUtils.log("挂载 FOD 指纹图标 Hook 异常: " + t);
         }
 
-        // 2.10 监听生物识别直接唤醒并解锁 (BiometricUnlockController)，抢跑通知 StateCoordinator 零延迟进入桌面
-        try {
-            XC_MethodHook bioUnlockHook = new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!StateCoordinator.isLockWallpaperActiveFast()) return;
-                    try {
-                        int mode = -1;
-                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer) {
-                            mode = (Integer) param.args[0];
-                        }
-                        HookUtils.log("BiometricUnlockController.startWakeAndUnlock mode=" + mode);
-                        if (mode == 1 || mode == 2 || mode == 5 || mode == 6 || mode == 7) {
-                            StateCoordinator.onBiometricWakeIntent();
-                        }
-                    } catch (Throwable t) {
-                        HookUtils.log("BiometricUnlockController Hook 回调异常: " + t);
-                    }
-                }
-            };
-            HookUtils.hookAll(cl, "com.android.systemui.statusbar.phone.BiometricUnlockController", "startWakeAndUnlock", bioUnlockHook);
-            HookUtils.log("BiometricUnlockController Hook 挂载成功");
-        } catch (Throwable t) {
-            HookUtils.log("挂载 BiometricUnlockController Hook 异常: " + t);
-        }
+        installBiometricUnlockHooks(cl);
 
         // 2.11 拦截锁屏到 AOD 联动时钟动画的启动与完成握手
         HookUtils.hookAll(cl, "com.android.keyguard.clock.animation.ClockAnimTracker", "onCancel",
@@ -251,6 +228,69 @@ public final class SystemUiHook {
                 });
 
         HookUtils.log("SystemUI hooks 安装成功");
+    }
+
+    private static void installNotificationClockHook(ClassLoader cl) {
+        Class<?> changeType = HookUtils.findClass(
+                "com.miui.systemui.notification.data.repository.NotificationTopChangeType", cl);
+        if (changeType == null) return;
+        HookUtils.hookMethod(HookUtils.findClass("com.android.keyguard.clock.KeyguardClockContainer", cl),
+                "notifStateChange", new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        View clock = (View) param.thisObject;
+                        float top = (Float) param.args[0];
+                        if (!Boolean.TRUE.equals(param.args[1])) {
+                            Object interactor = HookUtils.getField(clock, "keyguardClockNotifInteractor");
+                            Object raw = HookUtils.getField(interactor, "rawNotifY");
+                            // HyperOS converts the no-notification sentinel to an edit-area edge.
+                            if (raw instanceof Float && (Float) raw == Float.MAX_VALUE) top = 0f;
+                        }
+                        ViewTreeSweeper.onLockNotificationTop(clock, top);
+                    }
+                }, float.class, boolean.class, changeType);
+    }
+
+    private static void installBiometricUnlockHooks(ClassLoader cl) {
+        // HyperOS uses mode 5 for both unlocking and face authentication that stays on keyguard.
+        // Only the first branch calls notifyKeyguardAuthenticated inside startWakeAndUnlock.
+        ThreadLocal<Boolean> handlingModeFive = new ThreadLocal<>();
+        boolean authHook = HookUtils.hookMethod(
+                HookUtils.findClass("com.android.systemui.statusbar.phone.StatusBarKeyguardViewManager", cl),
+                "notifyKeyguardAuthenticated", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(handlingModeFive.get())) {
+                            handlingModeFive.set(Boolean.FALSE);
+                            StateCoordinator.onBiometricWakeIntent();
+                        }
+                    }
+                }, boolean.class);
+        int controllerHooks = HookUtils.hookAll(
+                cl, "com.android.systemui.statusbar.phone.BiometricUnlockController", "startWakeAndUnlock",
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        param.setObjectExtra("previousModeFive", handlingModeFive.get());
+                        handlingModeFive.remove();
+                        if (!StateCoordinator.isLockWallpaperActiveFast() || param.args == null
+                                || param.args.length == 0 || !(param.args[0] instanceof Integer)) return;
+                        int mode = (Integer) param.args[0];
+                        HookUtils.log("BiometricUnlockController.startWakeAndUnlock mode=" + mode);
+                        if (mode == 5 && authHook) {
+                            handlingModeFive.set(Boolean.TRUE);
+                        } else if (mode == 1 || mode == 2 || mode == 6 || mode == 7) {
+                            StateCoordinator.onBiometricWakeIntent();
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Boolean previous = (Boolean) param.getObjectExtra("previousModeFive");
+                        if (previous == null) handlingModeFive.remove();
+                        else handlingModeFive.set(previous);
+                    }
+                });
+        HookUtils.log("BiometricUnlockController hooks=" + controllerHooks + ", mode5AuthHook=" + authHook);
     }
 
     private static final ThreadLocal<Integer> sDoAnimationDepth = new ThreadLocal<Integer>() {

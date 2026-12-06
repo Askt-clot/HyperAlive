@@ -1,10 +1,7 @@
-/*
- * Design or implementation reference: OpenAlive (app/java/org/aliveclean/HomeScenePreview.java).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -12,12 +9,17 @@ import android.graphics.DashPathEffect;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.SurfaceTexture;
+import android.graphics.drawable.GradientDrawable;
+import android.view.Gravity;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.TextView;
+
+import java.util.function.IntSupplier;
 
 /**
  * 首页/编辑器的**动态效果图**：里面有 TextureView（实时渲染）+ ImageView（静态回退），
@@ -30,15 +32,22 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
 
     private final TextureView texture;
     private final ImageView still;
+    private final boolean wallpaperWidgetBlur;
     private final Runnable showStillRunnable = this::showStillIfNoFrame;
     private LensRenderer renderer;
     private Surface surface;
+    private PreviewStatusBar previewStatusBar;
     private int mode;
     private boolean active;
 
     LivePreviewView(Context c, int mode) {
+        this(c, mode, false);
+    }
+
+    LivePreviewView(Context c, int mode, boolean wallpaperWidgetBlur) {
         super(c);
         this.mode = mode;
+        this.wallpaperWidgetBlur = wallpaperWidgetBlur;
         setBackgroundColor(Color.BLACK);
         setClipToOutline(true);
         setOutlineProvider(new ViewOutlineProvider() {
@@ -64,7 +73,20 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
         ensureAodClock();
     }
 
+    void setPreviewStatusBar(PreviewStatusBar previewStatusBar) {
+        this.previewStatusBar = previewStatusBar;
+        if (previewStatusBar != null) {
+            still.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                if (active && still.getVisibility() == VISIBLE) previewStatusBar.sampleStill(still);
+            });
+        }
+    }
+
     private FlymeClockView aodClock;
+    private SceneWidgetView widgets;
+    private TextView widgetEditor;
+    private IntSupplier widgetEditorUnits;
+    private ClockSettings.Config widgetDraft;
     private int aodStyle = AodStyleSettings.STYLE_SET_SAIL;
     private int aodPosition;
     private boolean aodStyleOverridden = false;
@@ -133,6 +155,8 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
     }
 
     void applyAodClockConfig(ClockSettings.Config c) {
+        widgetDraft = c == null ? null : c.copy();
+        showWidgets(c);
         if (aodClock != null) {
             if (c != null && !c.enabled) {
                 aodClock.setVisibility(GONE);
@@ -148,10 +172,11 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
             if (aodClock != null) {
                 aodClock.setClockMode(mode, true);
             }
+            showWidgets(null);
             return;
         }
         if (aodClock == null) {
-            aodClock = new FlymeClockView(getContext());
+            aodClock = new FlymeClockView(getContext(), true);
             aodClock.setAodVisualStyle(aodStyle);
             aodClock.setClickable(false);
             aodClock.setFocusable(false);
@@ -159,13 +184,99 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
             addView(aodClock, new LayoutParams(real[0], real[1]));
         }
         aodClock.setClockMode(mode, false);
-        ClockSettings.Config cur = ClockSettings.getDirect(getContext(), mode);
-        if (cur != null && !cur.enabled) {
-            aodClock.setVisibility(GONE);
-        } else {
-            aodClock.setVisibility(VISIBLE);
-        }
+        ClockSettings.Config cur = widgetDraft != null ? widgetDraft : ClockSettings.getDirect(getContext(), mode);
+        showWidgets(cur);
+        aodClock.applyConfig(cur);
         post(this::scaleAodClock);
+    }
+
+    private void showWidgets(ClockSettings.Config config) {
+        boolean editingWidgets = widgetEditor != null && (mode == Motion.AOD || mode == Motion.LOCK);
+        if (widgets == null && (editingWidgets || (config != null && config.widgets != 0))) {
+            widgets = new SceneWidgetView(getContext(), true);
+            if (wallpaperWidgetBlur) widgets.enablePreviewBackdrop(this::updateWidgetBackdrop);
+            addView(widgets, new LayoutParams(-1, -1));
+        }
+        if (widgets != null) {
+            widgets.show(mode == Motion.AOD, config == null ? 0 : config.widgets,
+                    config != null && config.enabled, config == null ? 0 : config.offsetY);
+            updateWidgetBackdrop();
+        }
+        if (widgetEditor != null) {
+            widgetEditor.setVisibility(editingWidgets ? VISIBLE : GONE);
+            if (editingWidgets) {
+                boolean empty = config == null || SceneWidgets.normalize(config.widgets) == 0;
+                widgetEditor.setText(empty ? getContext().getText(R.string.scene_widget_add) : null);
+                widgetEditor.setContentDescription(getContext().getText(
+                        empty ? R.string.scene_widget_add_description : R.string.scene_widget_manage));
+                requestLayout();
+            }
+        }
+    }
+
+    void setWidgetEditorAction(OnClickListener action, IntSupplier occupiedUnits) {
+        float density = getResources().getDisplayMetrics().density;
+        GradientDrawable frame = new GradientDrawable();
+        frame.setCornerRadius(16f * density);
+        frame.setColor(0x160E141B);
+        frame.setStroke(Math.max(1, Math.round(1.5f * density)), new ColorStateList(
+                new int[][]{{android.R.attr.state_pressed}, {android.R.attr.state_focused}, {}},
+                new int[]{0xA6FFFFFF, 0xA6FFFFFF, 0x4DFFFFFF}));
+
+        widgetEditor = new TextView(getContext());
+        widgetEditor.setGravity(Gravity.CENTER);
+        widgetEditor.setTextSize(15);
+        widgetEditor.setTextColor(0xFFF8FAFD);
+        widgetEditor.setShadowLayer(2f * density, 0, density, 0x99000000);
+        widgetEditor.setBackground(frame);
+        widgetEditor.setFocusable(true);
+        widgetEditor.setOnClickListener(action);
+        widgetEditor.setVisibility(GONE);
+        widgetEditorUnits = occupiedUnits;
+        LayoutParams layout = new LayoutParams(0, 0, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        addView(widgetEditor, widgets == null ? getChildCount() : indexOfChild(widgets), layout);
+        ensureAodClock();
+    }
+
+    @Override
+    protected void onMeasure(int widthSpec, int heightSpec) {
+        if (widgetEditor != null && widgetEditor.getVisibility() != GONE && widgets != null) {
+            int width = MeasureSpec.getSize(widthSpec);
+            int height = MeasureSpec.getSize(heightSpec);
+            float density = getResources().getDisplayMetrics().density;
+            // Flyme scales its whole editor preview into the space left by the 74dp and 141dp margins.
+            float flymeScale = height > 215f * density ? 1f - 215f * density / height : 1f;
+            // Both scenes use the lock preview frame, inset by 9dp per side before scaling.
+            float rowWidth = widgets.rowWidth(width, widgetEditorUnits.getAsInt());
+            float lockFrameWidth = (width - 18f * density) * flymeScale;
+            float frameWidth = Math.max(lockFrameWidth, rowWidth + 8f * density);
+            float frameHeight = (SceneWidgetArtwork.HEIGHT + 8f) * density;
+            LayoutParams layout = (LayoutParams) widgetEditor.getLayoutParams();
+            layout.width = Math.min(width, Math.round(frameWidth));
+            layout.height = Math.min(height, Math.round(frameHeight));
+        }
+        super.onMeasure(widthSpec, heightSpec);
+    }
+
+    private void positionWidgetEditor() {
+        if (widgetEditor == null || widgetEditor.getVisibility() != VISIBLE
+                || widgets == null || getWidth() == 0 || getHeight() == 0) return;
+        float center = widgets.rowCenterY(getWidth(), getHeight());
+        widgetEditor.setTranslationY(center - widgetEditor.getLayoutParams().height / 2f);
+    }
+
+    private void updateWidgetBackdrop() {
+        if (widgets == null) return;
+        boolean lock = active && mode == Motion.LOCK;
+        ImageView fallback = lock && still.getVisibility() == VISIBLE ? still : null;
+        widgets.capturePreviewStill(fallback);
+        if (renderer != null) {
+            renderer.setPreviewWidgetLayout(lock && fallback == null ? widgets.previewBackdropLayout() : null);
+        }
+    }
+
+    void refreshWidgets() {
+        if (widgets != null) widgets.refreshNow();
     }
 
     private void scaleAodClock() {
@@ -243,6 +354,8 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
 
     /** 选完照片调用：立刻换成新照片（不用再选第二次）。 */
     void reloadPhoto() {
+        if (widgets != null) widgets.clearPreviewBackdrop();
+        if (previewStatusBar != null) previewStatusBar.previewChanged();
         photoName = photoForScene();
         if (renderer != null) {
             syncPreviewPhotos();
@@ -296,6 +409,10 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
 
     /** animate=true 时播放官方过渡（熄屏→锁屏是 950ms 圆扩散 EXPAND，→桌面是 tr2）。 */
     void setScene(int scene, boolean animate) {
+        if (mode != scene) {
+            widgetDraft = null;
+            if (widgets != null) widgets.clearPreviewBackdrop();
+        }
         mode = scene;
         ensureAodClock();
         if (aodClock != null) {
@@ -315,6 +432,7 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
     /** 进页面：能实时就实时，否则显示静态效果图。 */
     void startScene() {
         active = true;
+        if (previewStatusBar != null) previewStatusBar.previewChanged();
         if (!aodStyleOverridden) {
             aodStyle = AodStyleSettings.getStyle(getContext());
             aodPosition = AodStyleSettings.getPositions(getContext())[aodStyle];
@@ -332,6 +450,8 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
             texture.setVisibility(GONE);
             still.setImageBitmap(fallback);
             still.setVisibility(VISIBLE);
+            if (previewStatusBar != null) previewStatusBar.sampleStill(still);
+            updateWidgetBackdrop();
             return;
         }
         texture.setVisibility(VISIBLE);
@@ -339,6 +459,7 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
         if (texture.isAvailable()) {
             attach(texture.getSurfaceTexture());
         }
+        updateWidgetBackdrop();
         // 只有"渲染真的没起来"才把占位图顶出来（避免一片黑）
         removeCallbacks(showStillRunnable);
         postDelayed(showStillRunnable, 1200);
@@ -382,6 +503,7 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
         //（否则每次进页面都"嗖"一下，看起来比编辑器里转得快）。用户切场景才播过渡。
         renderer.setMode(mode, false);
         renderer.setVisible(true);
+        updateWidgetBackdrop();
         renderer.start();
         android.util.Log.i(Root.TAG, "预览已启动 mode=" + mode + " " + texture.getWidth()
                 + "x" + texture.getHeight());
@@ -393,11 +515,22 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
         }
         if (renderer == null || !renderer.hasDrawn()) {
             still.setVisibility(VISIBLE);
+            if (previewStatusBar != null) {
+                previewStatusBar.previewChanged();
+                previewStatusBar.sampleStill(still);
+            }
+            if (widgets != null) widgets.clearPreviewBackdrop();
+            updateWidgetBackdrop();
             android.util.Log.w(Root.TAG, "预览没出帧，退回占位图 mode=" + mode);
         }
     }
 
     private void releaseSurface() {
+        if (previewStatusBar != null) previewStatusBar.previewChanged();
+        if (widgets != null) {
+            widgets.clearPreviewBackdrop();
+            widgets.setCompositedPreviewLayout(null);
+        }
         if (renderer != null) {
             renderer.stop();
             renderer = null;
@@ -429,6 +562,10 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         super.onLayout(changed, left, top, right, bottom);
         scaleAodClock();
+        boolean widgetRowMoved = widgets != null
+                && widgets.setClockInfoBottom(aodClock == null ? 0f : aodClock.infoBottomIn(widgets));
+        positionWidgetEditor();
+        if (changed || widgetRowMoved) updateWidgetBackdrop();
     }
 
     @Override
@@ -439,5 +576,11 @@ final class LivePreviewView extends FrameLayout implements TextureView.SurfaceTe
 
     @Override
     public void onSurfaceTextureUpdated(SurfaceTexture st) {
+        if (widgets != null) {
+            widgets.setCompositedPreviewLayout(renderer == null ? null : renderer.compositedPreviewWidgetLayout());
+        }
+        if (active && previewStatusBar != null && still.getVisibility() != VISIBLE) {
+            previewStatusBar.sampleSurface(surface, texture.getWidth(), texture.getHeight());
+        }
     }
 }

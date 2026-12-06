@@ -20,7 +20,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 APP_JAVA = ROOT / "app/src/main/java"
 
-
 def _resolve_jdk_tool(name: str) -> str:
     exe = f"{name}.exe" if os.name == "nt" else name
     java_home = os.environ.get("JAVA_HOME")
@@ -172,6 +171,46 @@ package android.util;
 public class DisplayMetrics {
     public int widthPixels = 1200;
     public int heightPixels = 2608;
+    public float density = 3f;
+}
+""",
+    "android/graphics/Rect.java": r"""
+package android.graphics;
+public class Rect {
+    public int top;
+    public int bottom;
+}
+""",
+    "android/graphics/RectF.java": r"""
+package android.graphics;
+public class RectF {
+    public float left, top, right, bottom;
+    public void set(float l, float t, float r, float b) {
+        left = l; top = t; right = r; bottom = b;
+    }
+    public void setEmpty() { set(0f, 0f, 0f, 0f); }
+    public boolean isEmpty() { return right <= left || bottom <= top; }
+    public float width() { return right - left; }
+    public float height() { return bottom - top; }
+    public void union(RectF r) {
+        if (isEmpty()) set(r.left, r.top, r.right, r.bottom);
+        else set(Math.min(left, r.left), Math.min(top, r.top), Math.max(right, r.right), Math.max(bottom, r.bottom));
+    }
+}
+""",
+    "android/graphics/Matrix.java": r"""
+package android.graphics;
+public class Matrix {
+    public float x, y;
+    public void reset() { x = y = 0f; }
+    public void mapVectors(float[] vectors) {}
+    public void mapRect(RectF rect) { rect.set(rect.left + x, rect.top + y, rect.right + x, rect.bottom + y); }
+}
+""",
+    "android/view/WindowInsets.java": r"""
+package android.view;
+public class WindowInsets {
+    public int getStableInsetTop() { return 0; }
 }
 """,
     "android/graphics/drawable/Drawable.java": r"""
@@ -240,6 +279,7 @@ public final class Display {
     public static final int STATE_DOZE_SUSPEND = 4;
     public static int currentState = STATE_OFF;
     public int getState() { return currentState; }
+    public int getDisplayId() { return DEFAULT_DISPLAY; }
 }
 """,
     "android/hardware/display/DisplayManager.java": r"""
@@ -347,6 +387,20 @@ public class PackageManager {
     public int getPackageUid(String pkg, int flags) { return -1; }
 }
 """,
+    "android/content/ComponentName.java": r"""
+package android.content;
+
+public class ComponentName {}
+""",
+    "android/app/ActivityManager.java": r"""
+package android.app;
+
+public class ActivityManager {
+    public static class RunningTaskInfo {
+        public android.content.ComponentName topActivity;
+    }
+}
+""",
     "android/app/WallpaperInfo.java": r"""
 package android.app;
 
@@ -435,6 +489,10 @@ public class View implements ViewParent {
     private int id = NO_ID;
     private int width;
     private int height;
+    private int left;
+    private int top;
+    private float translationX;
+    private float translationY;
     private Drawable background;
     private ViewParent parent;
     private boolean attached;
@@ -442,12 +500,14 @@ public class View implements ViewParent {
     private int visibility = VISIBLE;
     private float alpha = 1f;
     private float transitionAlpha = 1f;
+    private boolean overlappingRendering = true;
     public int invalidateCount;
     private final List<OnAttachStateChangeListener> attachListeners = new ArrayList<>();
     private final ViewTreeObserver vto = new ViewTreeObserver();
 
     public View(Context context) { this.context = context; }
     public Context getContext() { return context; }
+    public Display getDisplay() { return new Display(); }
     public void setResources(Resources res) { this.resources = res; }
     public Resources getResources() { return resources != null ? resources : (context != null ? context.getResources() : null); }
     public int getId() { return id; }
@@ -487,6 +547,31 @@ public class View implements ViewParent {
         return cur;
     }
     public void invalidate() { invalidateCount++; }
+    public boolean getHasOverlappingRendering() { return overlappingRendering; }
+    public void forceHasOverlappingRendering(boolean value) { overlappingRendering = value; }
+    public void postInvalidateOnAnimation() { invalidate(); }
+    public void postOnAnimation(Runnable task) { task.run(); }
+    public boolean getGlobalVisibleRect(android.graphics.Rect bounds) { return false; }
+    public WindowInsets getRootWindowInsets() { return null; }
+    public int getLeft() { return left; }
+    public int getTop() { return top; }
+    public float getScaleY() { return 1f; }
+    public boolean isLayoutRequested() { return false; }
+    public float getTranslationX() { return translationX; }
+    public float getTranslationY() { return translationY; }
+    public void setTranslationX(float value) { translationX = value; }
+    public void setTranslationY(float value) { translationY = value; }
+    public void transformMatrixToGlobal(android.graphics.Matrix matrix) {
+        if (parent instanceof View) ((View) parent).transformMatrixToGlobal(matrix);
+        matrix.x += left + translationX;
+        matrix.y += top + translationY;
+    }
+    public void transformMatrixToLocal(android.graphics.Matrix matrix) {
+        android.graphics.Matrix global = new android.graphics.Matrix();
+        transformMatrixToGlobal(global);
+        matrix.x -= global.x;
+        matrix.y -= global.y;
+    }
     public Object getTag() { return tag; }
     public void setTag(Object tag) { this.tag = tag; }
     public int getVisibility() { return visibility; }
@@ -499,7 +584,11 @@ public class View implements ViewParent {
     public ViewTreeObserver getViewTreeObserver() { return vto; }
     public void bringToFront() {}
     public void measure(int w, int h) {}
-    public void layout(int l, int t, int r, int b) {}
+    public void layout(int l, int t, int r, int b) {
+        left = l;
+        top = t;
+        setSize(r - l, b - t);
+    }
     public static int generateViewId() { return 1000; }
     public static final class MeasureSpec {
         public static final int EXACTLY = 1;
@@ -520,6 +609,12 @@ public class ViewGroup extends View {
         public LayoutParams(int w, int h) {}
     }
     private final List<View> children = new ArrayList<>();
+    private boolean clipChildren = true;
+    private boolean clipToPadding = true;
+    public boolean getClipChildren() { return clipChildren; }
+    public boolean getClipToPadding() { return clipToPadding; }
+    public void setClipChildren(boolean clip) { clipChildren = clip; }
+    public void setClipToPadding(boolean clip) { clipToPadding = clip; }
     public ViewGroup(Context ctx) { super(ctx); }
     public void addView(View v) {
         children.add(v);
@@ -536,6 +631,16 @@ public class ViewGroup extends View {
     public int getChildCount() { return children.size(); }
     public View getChildAt(int idx) { return children.get(idx); }
     public View findViewWithTag(Object tag) { return null; }
+}
+""",
+    "android/widget/ImageView.java": r"""
+package android.widget;
+import android.content.Context;
+import android.graphics.drawable.Drawable;
+import android.view.View;
+public class ImageView extends View {
+    public ImageView(Context ctx) { super(ctx); }
+    public Drawable getDrawable() { return null; }
 }
 """,
     "android/widget/TextView.java": r"""
@@ -568,10 +673,30 @@ public final class ClockSettings {
     public static final String PREF_NAME = "clock_prefs";
     public static final class Config {
         public boolean enabled;
+        public int offsetY;
+        public int widgets;
         public boolean isSameStyle(Config o) { return o != null && o.enabled == enabled; }
-        public Config copy() { Config c = new Config(); c.enabled = enabled; return c; }
+        public Config copy() {
+            Config c = new Config();
+            c.enabled = enabled;
+            c.offsetY = offsetY;
+            c.widgets = widgets;
+            return c;
+        }
     }
-    public static Config get(Context c, int m) { return new Config(); }
+    public static boolean customAodForTest;
+    public static boolean customLockForTest;
+    public static int aodWidgetsForTest;
+    public static int lockWidgetsForTest;
+    public static int aodOffsetForTest;
+    public static int lockOffsetForTest;
+    public static Config get(Context c, int m) {
+        Config config = new Config();
+        config.enabled = m == 0 ? customAodForTest : customLockForTest;
+        config.widgets = m == 0 ? aodWidgetsForTest : lockWidgetsForTest;
+        config.offsetY = m == 0 ? aodOffsetForTest : lockOffsetForTest;
+        return config;
+    }
     public static boolean isClockEnabled(Context c, int m) { return false; }
     public static Config fromIntentAod(Intent i) { return new Config(); }
     public static Config fromIntentLock(Intent i) { return new Config(); }
@@ -583,12 +708,45 @@ package io.github.askt_clot.hyperalive;
 import android.content.Context;
 import android.view.View;
 public class FlymeClockView extends View {
+    public float notificationOffsetForTest;
+    public float notificationScaleForTest = 1f;
+    private int mode;
     public FlymeClockView(Context c) { super(c); }
-    public void setClockMode(int m, boolean a) {}
+    public void setClockMode(int m, boolean a) { mode = m; }
     public void reloadConfig() {}
     public void updateTime() {}
     public void setClickable(boolean b) {}
     public void setFocusable(boolean b) {}
+    public float infoBottomIn(View target) { return 0f; }
+    public boolean baseContentBoundsIn(View target, android.graphics.RectF clock, android.graphics.RectF info) {
+        float dy = ClockSettings.get(getContext(), mode).offsetY * 3f;
+        clock.top = 480f + dy;
+        clock.bottom = info.bottom = 1040f + dy;
+        return isShown();
+    }
+    public void setNotificationPlacement(float offset, float scale) {
+        notificationOffsetForTest = offset;
+        notificationScaleForTest = scale;
+    }
+}
+""",
+    "io/github/askt_clot/hyperalive/SceneWidgetView.java": r"""
+package io.github.askt_clot.hyperalive;
+import android.content.Context;
+import android.view.View;
+public final class SceneWidgetView extends View {
+    public float notificationTopForTest = Float.POSITIVE_INFINITY;
+    public SceneWidgetView(Context c, boolean preview) { super(c); }
+    public void show(boolean aod, int selection, boolean customClock, int clockOffset) {
+        setVisibility(selection == 0 ? GONE : VISIBLE);
+    }
+    public boolean setClockInfoBottom(float bottom) { return false; }
+    public float baseRowTop() { return Float.NEGATIVE_INFINITY; }
+    public float baseRowBottom() { return Float.NEGATIVE_INFINITY; }
+    public void setNotificationPlacement(float offset, float notificationTop) {
+        notificationTopForTest = notificationTop;
+    }
+    public void setSceneAlpha(float alpha) { setTransitionAlpha(alpha); }
 }
 """,
     "io/github/askt_clot/hyperalive/hook/HookUtils.java": r"""
@@ -651,6 +809,181 @@ final class NativeClockHandoff {
 }
 
 TEST_CLASSES = {
+    "io/github/askt_clot/hyperalive/hook/AodNotificationPlacementTest.java": r"""
+package io.github.askt_clot.hyperalive.hook;
+
+import android.content.Context;
+import android.view.View;
+import android.view.ViewGroup;
+
+public final class AodNotificationPlacementTest {
+    private static void check(boolean ok, String description) {
+        if (!ok) throw new AssertionError(description);
+    }
+
+    public static int run(Context context) {
+        ViewGroup root = new ViewGroup(context);
+        root.setAttachedForTest(true);
+        root.layout(0, 0, 1200, 2608);
+        ViewGroup nativePanel = new ViewGroup(context);
+        context.getResources().registerEntryName(401, "clock_container");
+        nativePanel.setId(401);
+        root.addView(nativePanel);
+        nativePanel.layout(0, 500, 1200, 1100);
+        ViewGroup row = new ViewGroup(context);
+        nativePanel.addView(row);
+        row.layout(30, 100, 320, 180);
+        row.setTranslationX(10f);
+        row.setTranslationY(5f);
+        View icon = new View(context);
+        row.addView(icon);
+        icon.layout(20, 0, 80, 60);
+
+        ViewGroup focus = new ViewGroup(context);
+        nativePanel.addView(focus);
+        focus.layout(18, 45, 220, 130);
+        focus.setTranslationX(4f);
+        View card = new View(context);
+        focus.addView(card);
+        card.layout(8, 4, 164, 76);
+        focus.setVisibility(View.INVISIBLE);
+
+        java.util.List<java.lang.ref.WeakReference<View>> focusRows =
+                java.util.Collections.singletonList(new java.lang.ref.WeakReference<>(focus));
+        java.util.List<java.lang.ref.WeakReference<View>> iconRows =
+                java.util.Collections.singletonList(new java.lang.ref.WeakReference<>(row));
+        AodNotificationPlacement placement = new AodNotificationPlacement();
+        placement.place(root, focusRows, iconRows, 1600f);
+        check(row.getTranslationX() == 10f && row.getTranslationY() == 1024f,
+                "ordinary icons use their native X below the date while focus is absent");
+        check(!nativePanel.getClipChildren() && !nativePanel.getClipToPadding(),
+                "the row can extend past its native parent");
+        check(!nativePanel.getHasOverlappingRendering(),
+                "the displaced rows remain drawable during the native container fade");
+
+        focus.setAlpha(0f);
+        focus.setVisibility(View.VISIBLE);
+        placement.place(root, focusRows, iconRows, 1600f);
+        check(focus.getTranslationX() == 4f && focus.getTranslationY() == 1075f,
+                "the invisible focus card is already positioned for the start of the native fade");
+        check(row.getTranslationY() == 1024f, "adding focus does not jump the app row");
+        android.os.SystemClock.uptimeMs += 100;
+        placement.place(root, focusRows, iconRows, 1600f);
+        check(row.getTranslationY() > 1024f && row.getTranslationY() < 1120f,
+                "ordinary icons move continuously when focus is added");
+        android.os.SystemClock.uptimeMs += 150;
+        placement.place(root, focusRows, iconRows, 1600f);
+        check(row.getTranslationX() == 10f && row.getTranslationY() == 1120f,
+                "app icons finish below the full focus card");
+        placement.place(root, focusRows, iconRows, 1600f);
+        check(row.getTranslationY() == 1120f && focus.getTranslationY() == 1075f,
+                "successive frames do not accumulate a translation");
+
+        row.setTranslationX(12f);
+        placement.place(root, focusRows, iconRows, 1800f);
+        check(row.getTranslationX() == 12f && row.getTranslationY() == 1320f
+                        && focus.getTranslationX() == 4f && focus.getTranslationY() == 1275f,
+                "the widget anchor moves both rows without overriding the framework's X");
+        focus.setVisibility(View.INVISIBLE);
+        placement.place(root, focusRows, iconRows, 1800f);
+        android.os.SystemClock.uptimeMs += 250;
+        placement.place(root, focusRows, iconRows, 1800f);
+        check(row.getTranslationY() == 1224f && focus.getTranslationY() == 0f
+                        && !nativePanel.getClipChildren() && !nativePanel.getClipToPadding(),
+                "removing focus closes the gap and keeps clipping relaxed for the app row");
+
+        focus.setVisibility(View.VISIBLE);
+        placement.place(root, focusRows, iconRows, 1800f);
+        android.os.SystemClock.uptimeMs += 70;
+        placement.place(root, focusRows, iconRows, 1800f);
+        float interruptedY = row.getTranslationY();
+        check(interruptedY > 1224f && interruptedY < 1320f, "wake fixture interrupts the focus slide");
+        nativePanel.setAlpha(0f);
+        nativePanel.setTranslationY(40f);
+        placement.holdUntilHidden(root);
+        check(Math.abs(row.getTranslationY() + 40f - interruptedY) < .01f
+                        && !nativePanel.getClipChildren(),
+                "wake pins the visible row while native alpha and its parent's position change");
+        focus.setVisibility(View.INVISIBLE);
+        row.setTranslationY(37f);
+        row.setVisibility(View.INVISIBLE);
+        placement.holdUntilHidden(root);
+        check(row.getTranslationX() == 12f && row.getTranslationY() == 37f
+                        && nativePanel.getClipChildren() && nativePanel.getClipToPadding(),
+                "leaving AOD restores clipping and preserves a newer native Y");
+        check(nativePanel.getHasOverlappingRendering(), "leaving AOD restores the composition mode");
+        nativePanel.setAlpha(1f);
+        nativePanel.setTranslationY(0f);
+        row.setVisibility(View.VISIBLE);
+        placement.place(root, focusRows, iconRows, 1800f);
+        check(row.getTranslationY() == 1224f, "the app row is placed again on the next AOD");
+        placement.restore();
+        check(row.getTranslationX() == 12f && row.getTranslationY() == 37f,
+                "restoring an active placement returns only Y to its native value");
+        return 16;
+    }
+}
+""",
+    "io/github/askt_clot/hyperalive/hook/ClockNotificationAvoidanceTest.java": r"""
+package io.github.askt_clot.hyperalive.hook;
+
+public final class ClockNotificationAvoidanceTest {
+    public static void publishLockNotificationTop(android.view.View root, float top) {
+        ViewTreeSweeper.onLockNotificationTop(root, top);
+    }
+
+    public static void publishNativeAodFade(android.view.View root) {
+        ViewTreeSweeper.onNativeAodFade(root, 200L, 1000L, t -> t * t);
+    }
+
+    private static void check(boolean ok, String description) {
+        if (!ok) throw new AssertionError(description);
+    }
+
+    public static int run() {
+        ClockNotificationAvoidance placement = new ClockNotificationAvoidance();
+        placement.fit(480f, 1040f, 1260f, 240f, 1400f);
+        check(placement.offset == 0f && placement.scale == 1f,
+                "ample space preserves the saved layout");
+        placement.fit(480f, 1040f, 1260f, 240f, 1120f);
+        check(placement.offset == -140f && placement.scale == 1f,
+                "a notification boundary moves the entire group to the available edge");
+        placement.fit(480f, 1040f, 1260f, 240f, 1019f);
+        check(placement.offset == -240f && placement.scale == 1f,
+                "the clock reaches its top limit as notifications start covering the widgets");
+        placement.fit(480f, 1040f, 1260f, 240f, 945f);
+        check(placement.offset == -240f && placement.scale == 1f,
+                "partial widget coverage never moves the clock down");
+        placement.fit(480f, 1040f, 1260f, 240f, 860f);
+        check(placement.offset == -240f && placement.scale == 1f,
+                "the clock stays at the top when notifications fully cover the widgets");
+        placement.fit(480f, 1040f, 1260f, 240f, 660f);
+        check(placement.offset == -240f && placement.scale == 0.75f,
+                "the clock shrinks after exhausting safe translation");
+        placement.fit(480f, 1040f, 1260f, 240f, 945f);
+        check(placement.offset == -240f && placement.scale == 1f,
+                "a retreating stack first restores clock size at the same top position");
+        placement.fit(480f, 1040f, 1260f, 240f, 1120f);
+        check(placement.offset == -140f && placement.scale == 1f,
+                "the clock moves down when the retreating stack leaves enough space");
+        placement.fit(480f, 1040f, 1260f, 240f, Float.POSITIVE_INFINITY);
+        check(placement.offset == 0f && placement.scale == 1f,
+                "removing the notifications restores the unmodified positions");
+        placement.fit(190f, 780f, 930f, 240f, 840f);
+        check(placement.offset == 50f && placement.scale == 1f,
+                "a negative saved offset cannot push the clock into the face-unlock area during avoidance");
+        float nativePeak = 122f * (ClockNotificationAvoidance.wakeProgress(86L, 122f)
+                - ClockNotificationAvoidance.wakeProgress(78L, 122f)) / 8f;
+        float shortPeak = 61f * (ClockNotificationAvoidance.wakeProgress(43L, 61f)
+                - ClockNotificationAvoidance.wakeProgress(39L, 61f)) / 4f;
+        check(nativePeak > .53f && nativePeak < .56f,
+                "wake peaks at the measured native speed in dp per millisecond");
+        check(Math.abs(nativePeak - shortPeak) < .001f,
+                "shorter notification avoidance reaches the same peak speed sooner");
+        return 12;
+    }
+}
+""",
     "com/miui/aod/AODView.java": r"""
 package com.miui.aod;
 import android.content.Context;
@@ -729,6 +1062,7 @@ public final class AodHostBgLifecycleTest {
     private static final int ID_CLOCK_CONTAINER = 5;
     private static final int ID_CLOCK_TIME = 6;
     private static final int ID_AOD_ROOT = 7;
+    private static final int ID_FOCUS_NOTIFICATION = 8;
 
     private static Resources buildRes() {
         Resources res = new Resources();
@@ -739,6 +1073,7 @@ public final class AodHostBgLifecycleTest {
         res.registerEntryName(ID_CLOCK_CONTAINER, "clock_container");
         res.registerEntryName(ID_CLOCK_TIME, "clock_time");
         res.registerEntryName(ID_AOD_ROOT, "aod_root_view");
+        res.registerEntryName(ID_FOCUS_NOTIFICATION, "fn_container");
         return res;
     }
 
@@ -940,25 +1275,35 @@ public final class AodHostBgLifecycleTest {
         check("disabling AOD restores cached Drawable",
                 aodView.getBackground() == resetBg && AodHostBackgroundTracker.trackedCount() == 0);
 
-        // 8. Re-enable & re-enter AOD, then wake via recompute -> restores cached Drawable!
+        // 8. Wake starts before the AOD host has stopped drawing.
         setSleepState(true, true, false);
         StateCoordinator.recompute(ctx);
         check("re-enabled AOD suppresses AODView again",
                 aodView.getBackground() != resetBg && AodHostBackgroundTracker.trackedCount() == 1);
         setSleepState(false, true, false);
         StateCoordinator.recompute(ctx);
-        check("wake exit restores cached Drawable",
+        check("wake keeps the still-visible AOD host transparent",
+                aodView.getBackground() != resetBg && AodHostBackgroundTracker.trackedCount() == 1);
+        aodView.setVisibility(View.GONE);
+        root.getViewTreeObserver().dispatchOnPreDrawForTest();
+        check("hidden wake host restores cached Drawable",
                 aodView.getBackground() == resetBg && AodHostBackgroundTracker.trackedCount() == 0);
+        aodView.setVisibility(View.VISIBLE);
 
-        // 9. Biometric wake exit -> onBiometricWakeIntent restores cached Drawable via main handler!
+        // 9. Biometric wake also waits until the host can no longer cover the wallpaper.
         SystemClock.uptimeMs += 2000L;
         setSleepState(true, true, false);
         StateCoordinator.recompute(ctx);
         check("suppressed prior to biometric wake", aodView.getBackground() != resetBg);
         StateCoordinator.sContext = ctx;
         StateCoordinator.onBiometricWakeIntent();
-        check("biometric wake restores cached Drawable",
+        check("biometric wake keeps the still-visible AOD host transparent",
+                aodView.getBackground() != resetBg && AodHostBackgroundTracker.trackedCount() == 1);
+        root.setTransitionAlpha(0f);
+        root.getViewTreeObserver().dispatchOnPreDrawForTest();
+        check("fully faded ancestor allows background restoration",
                 aodView.getBackground() == resetBg && AodHostBackgroundTracker.trackedCount() == 0);
+        root.setTransitionAlpha(1f);
 
         // 10. True ownership loss (epoch bump) -> clearWhenNotOwned / recompute restores cached Drawable!
         SystemClock.uptimeMs += 2000L;
@@ -1415,6 +1760,9 @@ public final class AodHostBgLifecycleTest {
         root.getViewTreeObserver().dispatchOnPreDrawForTest();
         setSleepState(false, true, false);
         StateCoordinator.recompute(ctx);
+        host.setVisibility(View.GONE);
+        root.getViewTreeObserver().dispatchOnPreDrawForTest();
+        host.setVisibility(View.VISIBLE);
         AodHostBackgroundTracker.traceRootReplaced(root, root);
         check("debug.qihang.aod_bg_trace default OFF produces zero trace logs",
                 countTraceLogs() == 0);
@@ -1447,10 +1795,11 @@ public final class AodHostBgLifecycleTest {
         check("opt-in trace emits RESUPPRESS when native black bg resets externally",
                 hasTraceLog("RESUPPRESS "));
 
-        // Wake up -> RESTORE.
+        // Wake up with an already hidden host -> RESTORE.
+        host.setVisibility(View.GONE);
         setSleepState(false, true, false);
         StateCoordinator.recompute(ctx);
-        check("opt-in trace emits RESTORE on wake",
+        check("opt-in trace emits RESTORE when the wake host is hidden",
                 hasTraceLog("RESTORE "));
 
         AodHostBackgroundTracker.traceRootReplaced(root, root);
@@ -1534,15 +1883,17 @@ public final class AodHostBgLifecycleTest {
                         && sentinel3 != newBlackObj
                         && ((ColorDrawable) sentinel3).getColor() == 0);
 
-        // 4. Wake restore after in-place-to-black resuppression restores opaque black cleanly.
+        // 4. Wake restores opaque black once the AOD host is hidden.
+        host.setVisibility(View.GONE);
         setSleepState(false, true, false);
         StateCoordinator.recompute(ctx);
         check("wake after in-place resuppress restores opaque black background",
                 host.getBackground() instanceof ColorDrawable
                         && ((ColorDrawable) host.getBackground()).getColor() == 0xff000000
                         && AodHostBackgroundTracker.trackedCount() == 0);
+        host.setVisibility(View.VISIBLE);
 
-        // 5. Immediate wake right after in-place black mutation (before preDraw ran) also yields latest native black!
+        // 5. An in-place native black mutation during wake must stay suppressed until the host is hidden.
         setSleepState(true, true, false);
         StateCoordinator.recompute(ctx);
         Drawable sentinel4 = host.getBackground();
@@ -1551,10 +1902,17 @@ public final class AodHostBgLifecycleTest {
         host.setBackgroundColor(0xff020202);
         setSleepState(false, true, false);
         StateCoordinator.recompute(ctx);
-        check("immediate wake preserves in-place opaque black color without staying stuck transparent",
+        check("visible wake host re-suppresses in-place native black",
+                host.getBackground() instanceof ColorDrawable
+                        && ((ColorDrawable) host.getBackground()).getColor() == 0
+                        && AodHostBackgroundTracker.trackedCount() == 1);
+        host.setVisibility(View.GONE);
+        root.getViewTreeObserver().dispatchOnPreDrawForTest();
+        check("hidden host restores the latest native black",
                 host.getBackground() instanceof ColorDrawable
                         && ((ColorDrawable) host.getBackground()).getColor() == 0xff020202
                         && AodHostBackgroundTracker.trackedCount() == 0);
+        host.setVisibility(View.VISIBLE);
 
         // 6. Native in-place mutation to a non-black color while sleeping: preDraw untracks and never clobbers,
         // and subsequent wake leaves the native non-black color intact.
@@ -1578,8 +1936,7 @@ public final class AodHostBgLifecycleTest {
                 host.getBackground() instanceof ColorDrawable
                         && ((ColorDrawable) host.getBackground()).getColor() == 0xff102030);
 
-        // 7. Native in-place mutation to non-black followed by IMMEDIATE wake (without intervening reconcile):
-        // restoreView must skip overwriting with originalBg!
+        // 7. A native non-black mutation at wake remains under native control.
         setSleepState(true, true, false);
         host.setBackgroundColor(0xff000000);
         StateCoordinator.recompute(ctx);
@@ -1594,7 +1951,7 @@ public final class AodHostBgLifecycleTest {
                 host.getBackground() instanceof ColorDrawable
                         && ((ColorDrawable) host.getBackground()).getColor() == 0x80123456
                         && AodHostBackgroundTracker.trackedCount() == 0
-                        && hasTraceLog("RESTORE_SKIP_CHANGED "));
+                        && hasTraceLog("UNTRACK_NATIVE_BG "));
     }
 
     private static void awaitWakeQueue(boolean ownershipQueue) throws InterruptedException {
@@ -1629,12 +1986,12 @@ public final class AodHostBgLifecycleTest {
         StateCoordinator.setCachedWallpaperSlots(true, true);
         setSleepState(true, true, false);
         SystemClock.uptimeMs += 11_000L;
-        StateCoordinator.onPrimaryDisplayAwake(false);
+        StateCoordinator.onPrimaryDisplayAwake();
         awaitWakeQueue(true);
         awaitWakeQueue(false);
         check("expired ownership is rechecked and the confirmed primary wake is delivered",
                 wm.queryCount > 0 && !StateCoordinator.isSleepingActive() && lockWakes.get() == 1);
-        StateCoordinator.onPrimaryDisplayAwake(false);
+        StateCoordinator.onPrimaryDisplayAwake();
         awaitWakeQueue(false);
         check("a wake already delivered is not sent again", lockWakes.get() == 1);
 
@@ -1649,7 +2006,7 @@ public final class AodHostBgLifecycleTest {
             }
         });
         try {
-            StateCoordinator.onPrimaryDisplayAwake(false);
+            StateCoordinator.onPrimaryDisplayAwake();
             StateCoordinator.cancelPrimaryWakeRecovery();
         } finally {
             resume.countDown();
@@ -1662,11 +2019,299 @@ public final class AodHostBgLifecycleTest {
         wm.mockLockId = 42;
         wm.mockLockInfo = new android.app.WallpaperInfo("com.miui.home", "NativeWallpaper");
         SystemClock.uptimeMs += 11_000L;
-        StateCoordinator.onPrimaryDisplayAwake(false);
+        StateCoordinator.onPrimaryDisplayAwake();
         awaitWakeQueue(true);
         awaitWakeQueue(false);
         check("desktop ownership alone cannot recover a lock wallpaper wake",
                 !StateCoordinator.isLockWallpaperActiveFast() && lockWakes.get() == 1);
+    }
+
+    private static void testAodNotificationsKeepNativeAncestors(Context ctx) {
+        StateCoordinator.setCachedWallpaperSlots(true, true);
+        setSleepState(true, true, false);
+        NotificationShadeWindowView root = new NotificationShadeWindowView(ctx);
+        root.setSize(1200, 2608);
+        root.setAttachedForTest(true);
+        AODView aod = new AODView(ctx);
+        aod.setSize(1200, 2608);
+        root.addView(aod);
+        ViewGroup nativeClock = new ViewGroup(ctx);
+        nativeClock.setId(ID_CLOCK_CONTAINER);
+        aod.addView(nativeClock);
+        TimeView digits = new TimeView(ctx);
+        digits.setId(ID_CLOCK_TIME);
+        nativeClock.addView(digits);
+        View focus = new View(ctx);
+        focus.setId(ID_FOCUS_NOTIFICATION);
+        io.github.askt_clot.hyperalive.ClockSettings.customAodForTest = true;
+        try {
+            ViewTreeSweeper.sweep(root);
+            check("native AOD clock without notifications is suppressed", nativeClock.getTransitionAlpha() == 0f);
+            nativeClock.addView(focus);
+            ViewTreeSweeper.sweep(root);
+            check("late focus notification restores its native parent", nativeClock.getTransitionAlpha() == 1f);
+            check("native digits stay suppressed without suppressing the focus card",
+                    digits.getTransitionAlpha() == 0f && focus.getTransitionAlpha() == 1f);
+        } finally {
+            io.github.askt_clot.hyperalive.ClockSettings.customAodForTest = false;
+            ViewTreeSweeper.clearWhenNotOwned(root);
+        }
+        check("releasing ownership restores the native digit opacity", digits.getTransitionAlpha() == 1f);
+    }
+
+    private static void testSharedClockOnlyAvoidsOnLock(Context ctx) {
+        StateCoordinator.setCachedWallpaperSlots(true, true);
+        setSleepState(false, true, false);
+        NotificationShadeWindowView root = new NotificationShadeWindowView(ctx);
+        root.setSize(1200, 2608);
+        root.setAttachedForTest(true);
+        AODView aod = new AODView(ctx);
+        aod.setSize(1200, 2608);
+        root.addView(aod);
+        ViewGroup lock = new ViewGroup(ctx);
+        lock.setId(ID_KEYGUARD_ROOT);
+        root.addView(lock);
+
+        String previousState = StateCoordinator.sStateName;
+        StateCoordinator.sStateName = "KEYGUARD";
+        io.github.askt_clot.hyperalive.ClockSettings.customAodForTest = true;
+        io.github.askt_clot.hyperalive.ClockSettings.customLockForTest = true;
+        try {
+            ViewTreeSweeper.sweep(root);
+            FlymeClockView bridge = (FlymeClockView) root.getChildAt(root.getChildCount() - 1);
+            io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.publishLockNotificationTop(root, 879f);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("the shared clock moves above the expanded lock notification list",
+                    bridge.isShown() && bridge.notificationOffsetForTest == -185f);
+
+            setSleepState(true, true, false);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("the first AOD frame starts at the outgoing lock position",
+                    bridge.isShown() && bridge.notificationOffsetForTest == -185f
+                            && bridge.notificationScaleForTest == 1f);
+            SystemClock.uptimeMs += 700;
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("a slow plugin frame does not skip the clock slide",
+                    bridge.notificationOffsetForTest > -185f && bridge.notificationOffsetForTest < 0f);
+            for (int frame = 0; frame < 39; frame++) {
+                SystemClock.uptimeMs += 16;
+                root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            }
+            check("AOD settles at the configured anchor",
+                    bridge.notificationOffsetForTest == 0f && bridge.notificationScaleForTest == 1f);
+
+            io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.publishLockNotificationTop(root, 720f);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("even a higher notification edge leaves AOD at the configured anchor",
+                    bridge.notificationOffsetForTest == 0f && bridge.notificationScaleForTest == 1f);
+
+            setSleepState(false, true, false);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("wake starts at the AOD position", bridge.notificationOffsetForTest == 0f);
+            SystemClock.uptimeMs += 20;
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("wake eases gently away from the AOD position",
+                    bridge.notificationOffsetForTest < 0f && bridge.notificationOffsetForTest > -15f);
+            drawWakeFrames(root, 64L);
+            check("the clock reaches peak speed near a quarter of the travel",
+                    bridge.notificationOffsetForTest < -85f && bridge.notificationOffsetForTest > -105f);
+            drawWakeFrames(root, 240L);
+            check("wake slows smoothly as the clock approaches the fitted position",
+                    bridge.notificationOffsetForTest < -310f && bridge.notificationOffsetForTest > -330f);
+            drawWakeFrames(root, 320L);
+            check("waking applies lock avoidance again",
+                    bridge.isShown() && bridge.notificationOffsetForTest == -344f);
+        } finally {
+            io.github.askt_clot.hyperalive.ClockSettings.customAodForTest = false;
+            io.github.askt_clot.hyperalive.ClockSettings.customLockForTest = false;
+            StateCoordinator.sStateName = previousState;
+            ViewTreeSweeper.clearWhenNotOwned(root);
+        }
+    }
+
+    private static void drawWakeFrames(View root, long durationMs) {
+        long end = SystemClock.uptimeMs + durationMs;
+        while (SystemClock.uptimeMs < end) {
+            SystemClock.uptimeMs = Math.min(end, SystemClock.uptimeMs + 16L);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+        }
+    }
+
+    private static void testWakeUsesBothConfiguredPositions(Context ctx) {
+        StateCoordinator.setCachedWallpaperSlots(true, true);
+        setSleepState(true, true, false);
+        NotificationShadeWindowView root = new NotificationShadeWindowView(ctx);
+        root.setSize(1200, 2608);
+        root.setAttachedForTest(true);
+        AODView aod = new AODView(ctx);
+        aod.setSize(1200, 2608);
+        root.addView(aod);
+        ViewGroup lock = new ViewGroup(ctx);
+        lock.setId(ID_KEYGUARD_ROOT);
+        root.addView(lock);
+
+        String previousState = StateCoordinator.sStateName;
+        StateCoordinator.sStateName = "KEYGUARD";
+        io.github.askt_clot.hyperalive.ClockSettings.customAodForTest = true;
+        io.github.askt_clot.hyperalive.ClockSettings.customLockForTest = true;
+        io.github.askt_clot.hyperalive.ClockSettings.aodOffsetForTest = -20;
+        io.github.askt_clot.hyperalive.ClockSettings.lockOffsetForTest = 40;
+        try {
+            ViewTreeSweeper.sweep(root);
+            FlymeClockView bridge = (FlymeClockView) root.getChildAt(root.getChildCount() - 1);
+            io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.publishLockNotificationTop(root, 1900f);
+            setSleepState(false, true, false);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("the first lock frame uses the actual AOD position even with different offsets",
+                    bridge.notificationOffsetForTest == -180f);
+            drawWakeFrames(root, 700L);
+            check("with notifications the clock does not move down even when it would fit",
+                    bridge.notificationOffsetForTest == -180f);
+
+            io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.publishLockNotificationTop(root, 920f);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            drawWakeFrames(root, 500L);
+            check("a higher notification edge takes priority and moves the clock farther up",
+                    bridge.notificationOffsetForTest == -264f);
+
+            io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.publishLockNotificationTop(root, 0f);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("removing the notifications starts at the current lock placement",
+                    bridge.notificationOffsetForTest == -264f);
+            drawWakeFrames(root, 600L);
+            check("without notifications the clock settles at its saved lock position",
+                    bridge.notificationOffsetForTest == 0f);
+
+            setSleepState(true, true, false);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            for (int frame = 0; frame < 42; frame++) {
+                SystemClock.uptimeMs += 16;
+                root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            }
+            setSleepState(false, true, false);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("waking without notifications still starts at the AOD position",
+                    bridge.notificationOffsetForTest == -180f);
+            SystemClock.uptimeMs += 120;
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            drawWakeFrames(root, 80L);
+            check("without notifications wake interpolates downward to the saved lock position",
+                    bridge.notificationOffsetForTest > -180f && bridge.notificationOffsetForTest < 0f);
+        } finally {
+            io.github.askt_clot.hyperalive.ClockSettings.customAodForTest = false;
+            io.github.askt_clot.hyperalive.ClockSettings.customLockForTest = false;
+            io.github.askt_clot.hyperalive.ClockSettings.aodOffsetForTest = 0;
+            io.github.askt_clot.hyperalive.ClockSettings.lockOffsetForTest = 0;
+            StateCoordinator.sStateName = previousState;
+            ViewTreeSweeper.clearWhenNotOwned(root);
+        }
+    }
+
+    private static void testWidgetWakeFadesOutThenIn(Context ctx) {
+        StateCoordinator.setCachedWallpaperSlots(true, true);
+        setSleepState(true, true, false);
+        NotificationShadeWindowView root = new NotificationShadeWindowView(ctx);
+        root.setSize(1200, 2608);
+        root.setAttachedForTest(true);
+        AODView aod = new AODView(ctx);
+        aod.setSize(1200, 2608);
+        root.addView(aod);
+        ViewGroup lock = new ViewGroup(ctx);
+        lock.setId(ID_KEYGUARD_ROOT);
+        lock.setSize(1200, 2608);
+        root.addView(lock);
+
+        String previousState = StateCoordinator.sStateName;
+        StateCoordinator.sStateName = "KEYGUARD";
+        io.github.askt_clot.hyperalive.ClockSettings.aodWidgetsForTest = 1;
+        io.github.askt_clot.hyperalive.ClockSettings.lockWidgetsForTest = 2;
+        try {
+            ViewTreeSweeper.sweep(root);
+            View outgoing = root.getChildAt(root.getChildCount() - 1);
+            check("AOD widgets are visible before wake", outgoing instanceof io.github.askt_clot.hyperalive.SceneWidgetView
+                    && outgoing.getTransitionAlpha() == 1f);
+
+            setSleepState(false, true, false);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            View incoming = root.getChildAt(root.getChildCount() - 1);
+            check("lock widgets wait at zero opacity while the AOD row leaves", incoming != outgoing
+                    && incoming instanceof io.github.askt_clot.hyperalive.SceneWidgetView
+                    && incoming.getTransitionAlpha() == 0f && outgoing.isShown());
+
+            SystemClock.uptimeMs += 70;
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("the outgoing row fades in place before the incoming row appears",
+                    outgoing.getTransitionAlpha() == .5f && incoming.getTransitionAlpha() == 0f);
+
+            SystemClock.uptimeMs += 150;
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("the lock row fades in after the AOD row is gone",
+                    !outgoing.isShown() && incoming.getTransitionAlpha() == .5f);
+
+            SystemClock.uptimeMs += 80;
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("the lock row finishes at full opacity", incoming.getTransitionAlpha() == 1f);
+            io.github.askt_clot.hyperalive.SceneWidgetView lockWidgets =
+                    (io.github.askt_clot.hyperalive.SceneWidgetView) incoming;
+            io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.publishLockNotificationTop(root, 1200f);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("widgets beneath a native clock receive the actual notification edge",
+                    lockWidgets.notificationTopForTest == 1200f);
+            io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.publishLockNotificationTop(root, 1140f);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("notification dragging updates the widget clip edge on every frame",
+                    lockWidgets.notificationTopForTest == 1140f);
+            io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.publishLockNotificationTop(root, 0f);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("widgets no longer clip when the notification list retreats",
+                    lockWidgets.notificationTopForTest == Float.POSITIVE_INFINITY);
+
+            setSleepState(true, true, false);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("going back to sleep shows the AOD row at full opacity",
+                    outgoing.isShown() && outgoing.getTransitionAlpha() == 1f && !incoming.isShown());
+        } finally {
+            io.github.askt_clot.hyperalive.ClockSettings.aodWidgetsForTest = 0;
+            io.github.askt_clot.hyperalive.ClockSettings.lockWidgetsForTest = 0;
+            StateCoordinator.sStateName = previousState;
+            ViewTreeSweeper.clearWhenNotOwned(root);
+        }
+    }
+
+    private static void testDesktopAodUsesNativeFade(Context ctx) {
+        StateCoordinator.setCachedWallpaperSlots(true, true);
+        setSleepState(false, true, false);
+        NotificationShadeWindowView root = new NotificationShadeWindowView(ctx);
+        root.setSize(1200, 2608);
+        root.setAttachedForTest(true);
+        AODView aod = new AODView(ctx);
+        aod.setSize(1200, 2608);
+        root.addView(aod);
+        String previousState = StateCoordinator.sStateName;
+        StateCoordinator.sStateName = "UNLOCKED";
+        io.github.askt_clot.hyperalive.ClockSettings.customAodForTest = true;
+        io.github.askt_clot.hyperalive.ClockSettings.customLockForTest = true;
+        try {
+            ViewTreeSweeper.sweep(root);
+            FlymeClockView bridge = (FlymeClockView) root.getChildAt(root.getChildCount() - 1);
+            setSleepState(true, true, false);
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("desktop to AOD starts transparent", bridge.getTransitionAlpha() == 0f);
+            io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.publishNativeAodFade(root);
+            SystemClock.uptimeMs += 700;
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("AOD uses the reported native start delay and accelerate curve",
+                    Math.abs(bridge.getTransitionAlpha() - .25f) < .002f);
+            check("desktop to AOD keeps the configured coordinates", bridge.notificationOffsetForTest == 0f);
+            SystemClock.uptimeMs += 550;
+            root.getViewTreeObserver().dispatchOnPreDrawForTest();
+            check("desktop to AOD finishes at full opacity", bridge.getTransitionAlpha() == 1f);
+        } finally {
+            io.github.askt_clot.hyperalive.ClockSettings.customAodForTest = false;
+            io.github.askt_clot.hyperalive.ClockSettings.customLockForTest = false;
+            StateCoordinator.sStateName = previousState;
+            ViewTreeSweeper.clearWhenNotOwned(root);
+        }
     }
 
     public static void main(String[] args) {
@@ -1682,6 +2327,13 @@ public final class AodHostBgLifecycleTest {
             testLateAttachAfterSweepAndMaskOff(ctx, res);
             testOptInTraceSwitchAndSteadyStateSilence(ctx, res);
             testMutableSentinelLifecycle(ctx, res);
+            testAodNotificationsKeepNativeAncestors(ctx);
+            testSharedClockOnlyAvoidsOnLock(ctx);
+            testDesktopAodUsesNativeFade(ctx);
+            testWakeUsesBothConfiguredPositions(ctx);
+            testWidgetWakeFadesOutThenIn(ctx);
+            assertions += io.github.askt_clot.hyperalive.hook.ClockNotificationAvoidanceTest.run();
+            assertions += io.github.askt_clot.hyperalive.hook.AodNotificationPlacementTest.run(ctx);
             testPrimaryWakeRecovery();
             System.out.println("AOD host background lifecycle: " + assertions + " assertions passed");
             System.exit(0);
@@ -1748,6 +2400,10 @@ def main():
         prod_files = [
             str(APP_JAVA / "io/github/askt_clot/hyperalive/hook/AodHostBackgroundTracker.java"),
             str(APP_JAVA / "io/github/askt_clot/hyperalive/hook/ViewTreeSweeper.java"),
+            str(APP_JAVA / "io/github/askt_clot/hyperalive/hook/ClockNotificationAvoidance.java"),
+            str(APP_JAVA / "io/github/askt_clot/hyperalive/hook/AodNotificationPlacement.java"),
+            str(APP_JAVA / "io/github/askt_clot/hyperalive/hook/AodEntranceMotion.java"),
+            str(APP_JAVA / "io/github/askt_clot/hyperalive/hook/ForegroundTaskWatcher.java"),
             str(APP_JAVA / "io/github/askt_clot/hyperalive/hook/StateCoordinator.java"),
             str(APP_JAVA / "io/github/askt_clot/hyperalive/TransitionPolicy.java"),
         ]
@@ -1765,11 +2421,11 @@ def main():
 
         subprocess.run([
             javac, "-nowarn", "-encoding", "UTF-8", "-source", "8", "-target", "8",
-            "-cp", os.pathsep.join([str(prod_cls), str(shim_cls)]), "-d", str(test_cls),
+            "-cp", f"{prod_cls};{shim_cls}", "-d", str(test_cls),
         ] + tfiles, check=True)
 
         subprocess.run([
-            java, "-cp", os.pathsep.join([str(test_cls), str(prod_cls), str(shim_cls)]), "AodHostBgLifecycleTest",
+            java, "-cp", f"{test_cls};{prod_cls};{shim_cls}", "AodHostBgLifecycleTest",
         ], check=True)
 
 

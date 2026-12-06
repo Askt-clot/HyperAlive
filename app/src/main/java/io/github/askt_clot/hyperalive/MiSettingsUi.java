@@ -26,7 +26,6 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -644,7 +643,7 @@ final class MiSettingsUi {
     }
 
     // =====================================================================
-    // HyperOS 原生控件样式增强（开关、滑条）
+    // HyperOS 原生开关样式
     // =====================================================================
 
     /** 将 Switch 样式统一度量为 HyperOS 绿色开关。 */
@@ -658,17 +657,6 @@ final class MiSettingsUi {
             int[] trackColors = new int[]{0xFF34C759, night ? 0xFF39393D : 0xFFE5E5EA};
             sw.setTrackTintList(new ColorStateList(states, trackColors));
             sw.setThumbTintList(ColorStateList.valueOf(0xFFFFFFFF));
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** 将 SeekBar 样式统一度量为 HyperOS 进度滑条。 */
-    void styleSeekBar(SeekBar sb) {
-        if (sb == null) return;
-        try {
-            sb.setProgressTintList(ColorStateList.valueOf(accentBlue()));
-            sb.setThumbTintList(ColorStateList.valueOf(0xFFFFFFFF));
-            sb.setProgressBackgroundTintList(ColorStateList.valueOf(night ? 0x2AFFFFFF : 0x1A000000));
         } catch (Throwable ignored) {
         }
     }

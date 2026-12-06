@@ -1,27 +1,41 @@
 package io.github.askt_clot.hyperalive.hook;
 
 import android.content.Context;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.view.Display;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
+import android.view.WindowInsets;
 import android.widget.TextView;
 
 import io.github.askt_clot.hyperalive.ClockSettings;
 import io.github.askt_clot.hyperalive.FlymeClockView;
+import io.github.askt_clot.hyperalive.SceneWidgetView;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.function.DoubleUnaryOperator;
 
 /** Clock ownership is exclusive. Native AOD takes over only after its first visible draw. */
 public final class ViewTreeSweeper {
     private static final String TAG_LOCK = "qihang_flyme_clock_lock";
     private static final String TAG_AOD = "qihang_flyme_clock_aod";
     private static final String TAG_BRIDGE = "qihang_flyme_clock_bridge";
+    private static final long WAKE_NOTIFICATION_LAYOUT_MS = 120L;
+    private static final long WAKE_MAX_FRAME_ADVANCE_MS = 16L;
+    private static final long WIDGET_WAKE_FADE_OUT_MS = 140L;
+    private static final long WIDGET_WAKE_FADE_IN_MS = 160L;
     private static final WeakHashMap<View, RootState> ROOTS = new WeakHashMap<>();
+    private static final WeakHashMap<View, Float> LOCK_NOTIFICATION_TOPS = new WeakHashMap<>();
     private static Runnable sSweep;
     private static boolean sApplying;
 
@@ -33,6 +47,46 @@ public final class ViewTreeSweeper {
         final ArrayList<WeakReference<View>> lockNodes = new ArrayList<>();
         final ArrayList<WeakReference<View>> aodNodes = new ArrayList<>();
         final ArrayList<WeakReference<View>> aodHosts = new ArrayList<>();
+        final ArrayList<WeakReference<View>> aodNotifications = new ArrayList<>();
+        final ArrayList<WeakReference<View>> aodIconRows = new ArrayList<>();
+        final ArrayList<WeakReference<View>> aodFocusRows = new ArrayList<>();
+        final AodNotificationPlacement aodNotificationPlacement = new AodNotificationPlacement();
+        final ArrayList<WeakReference<View>> aodSuppression = new ArrayList<>();
+        final ClockNotificationAvoidance placement = new ClockNotificationAvoidance();
+        final RectF clockBounds = new RectF();
+        final RectF infoBounds = new RectF();
+        final Rect faceBounds = new Rect();
+        WeakReference<View> keyguardFaceView;
+        boolean aodRescanPending;
+        FlymeClockView placedClock;
+        FlymeClockView aodHandoffClock;
+        float aodHandoffTop = Float.NaN;
+        float aodHandoffScale = 1f;
+        float wakeAodTop = Float.NaN;
+        float wakeFromTop;
+        float wakeFromScale;
+        long wakeEnteredAt;
+        long wakeMotionFrameAt;
+        long wakeMotionElapsed;
+        float handoffTravelDp;
+        boolean wakeCappedByNotification;
+        float lastLockClockTop = Float.NaN;
+        float lastLockClockScale = 1f;
+        long aodEnteredAt = -1L;
+        long aodClockFrameAt;
+        long aodClockElapsed;
+        long nativeFadeAt = -1L;
+        long nativeFadeEpoch;
+        long nativeFadeDelay;
+        long nativeFadeDuration;
+        DoubleUnaryOperator nativeFadeCurve;
+        boolean desktopEntrance;
+        float departingClockTop = Float.NaN;
+        float departingClockScale = 1f;
+        float aodContentOffset;
+        FlymeClockView aodEntranceClock;
+        boolean placementActive;
+        int widgetCoverage;
         int hostScanBudget = 8;
         final WeakHashMap<View, Saved> hidden = new WeakHashMap<>();
         WeakReference<View> drawnAod;
@@ -48,6 +102,13 @@ public final class ViewTreeSweeper {
         FlymeClockView lockClock;
         FlymeClockView aodClock;
         FlymeClockView bridgeClock;
+        SceneWidgetView widgets;
+        SceneWidgetView aodWidgets;
+        SceneWidgetView lockWidgets;
+        long widgetWakeAt = -1L;
+        float widgetWakeAlpha;
+        WeakReference<View> lockWidgetHost;
+        WeakReference<View> aodWidgetHost;
         boolean customAod;
         boolean customLock;
         boolean lockClockHidden;
@@ -102,6 +163,10 @@ public final class ViewTreeSweeper {
             updateClock(s.aodClock, false, 0);
             updateClock(s.lockClock, false, 1);
             updateBridgeClock(s, s.bridgeClock, false, 0);
+            clearSceneWidgets(s);
+            s.aodNotificationPlacement.restore();
+            clearAodEntrance(s);
+            resetNotificationPlacement(s);
             if (!s.hidden.isEmpty()) {
                 for (View node : new ArrayList<>(s.hidden.keySet())) {
                     if (isNativeLockContainer(node)) {
@@ -160,6 +225,10 @@ public final class ViewTreeSweeper {
         state.lockNodes.clear();
         state.aodNodes.clear();
         state.aodHosts.clear();
+        state.aodNotifications.clear();
+        state.aodIconRows.clear();
+        state.aodFocusRows.clear();
+        state.keyguardFaceView = null;
         state.hostScanBudget = 8;
         state.nativeDigits.clear();
         state.nativeClockTexts.clear();
@@ -168,6 +237,9 @@ public final class ViewTreeSweeper {
         collect(top, state, false, false, StateCoordinator.isAodEnabled(ctx));
         View aod = findHost(top, true);
         View lock = findHost(top, false);
+        updateAodSuppression(top, state);
+        state.lockWidgetHost = lockConfig.widgets != 0 && lock != null ? new WeakReference<>(lock) : null;
+        state.aodWidgetHost = aodConfig.widgets != 0 && aod != null ? new WeakReference<>(aod) : null;
         boolean aodClockChanged = false;
         if (state.customAod && aod instanceof ViewGroup) {
             // The dynamically loaded AOD host can read stale MIUI AOD preferences.
@@ -193,6 +265,7 @@ public final class ViewTreeSweeper {
     }
 
     private static void collect(View v, RootState state, boolean inAod, boolean inLock, boolean aodEnabled) {
+        if (v instanceof SceneWidgetView) return;
         if (v instanceof FlymeClockView) {
             // Remove overlays from old releases; only explicitly owned hosts remain.
             Object tag = v.getTag();
@@ -211,6 +284,19 @@ public final class ViewTreeSweeper {
         }
         boolean aodRoot = "AODView".equals(cls) || "AodView".equals(cls) || "aod_root_view".equals(id);
         inAod |= aodRoot;
+        if (!inAod && "miui_keyguard_face_unlock_view_keygurd".equals(id)) {
+            state.keyguardFaceView = new WeakReference<>(v);
+        }
+        if (inAod && ("fn_container".equals(id) || "icons".equals(id) || "icons_container".equals(id))) {
+            state.aodNotifications.add(new WeakReference<>(v));
+            if ("fn_container".equals(id)) {
+                state.aodFocusRows.add(new WeakReference<>(v));
+            } else {
+                View row = "icons".equals(id) ? v : StateCoordinator.findByIdName(v, "icons");
+                state.aodIconRows.add(new WeakReference<>(row == null ? v : row));
+            }
+            return;
+        }
         if ("AODView".equals(cls) || "AodContainerView".equals(cls) || cls.contains("LinkageStyleClockView")) {
             AodHook.ensureNativeAodVisible(v, state.nativeRevealActive, state.nativeRevealCycle);
         }
@@ -273,9 +359,26 @@ public final class ViewTreeSweeper {
             boolean enteringSleep = sleeping && (!s.transitionInitialized || !s.lastSleeping
                     || s.bridgeSleepEpoch != sleepEpoch);
             boolean enteringLock = !sleeping && lockScene && (!s.transitionInitialized || !s.lastLockScene || s.lastSleeping);
+            if (enteringLock && s.lastSleeping && aodOn && !fullAod
+                    && (s.aodWidgets != null && s.aodWidgets.getVisibility() == View.VISIBLE
+                    || s.lockConfig != null && s.lockConfig.widgets != 0)) {
+                s.widgetWakeAt = SystemClock.uptimeMillis();
+                s.widgetWakeAlpha = s.aodWidgets != null && s.aodWidgets.getVisibility() == View.VISIBLE
+                        ? s.aodWidgets.getTransitionAlpha() : 0f;
+            }
 
             if (sleeping) {
                 if (enteringSleep) {
+                    if (useCustomAod && s.transitionInitialized && !s.lastSleeping) {
+                        s.aodEnteredAt = SystemClock.uptimeMillis();
+                        s.aodClockFrameAt = s.aodEnteredAt;
+                        s.aodClockElapsed = 0L;
+                        s.desktopEntrance = !s.lastLockScene;
+                        if (s.lastLockScene && s.placedClock != null && s.placedClock == s.bridgeClock) {
+                            s.departingClockTop = s.lastLockClockTop;
+                            s.departingClockScale = s.lastLockClockScale;
+                        }
+                    }
                     s.bridgeSleepEpoch = sleepEpoch;
                     s.bridgeSleepPending = useCustomAod || (s.customLock && aodOn && !fullAod);
                     s.bridgeLockPending = false;
@@ -300,36 +403,29 @@ public final class ViewTreeSweeper {
 
             boolean showAod = sleeping && useCustomAod;
             boolean showLock = !sleeping && lockScene && s.customLock;
+            if (!showAod) clearAodEntrance(s);
+            // Keep both custom scenes on the same root overlay. Their SystemUI hosts
+            // can translate during the handoff even when both clock layouts are aligned.
+            boolean sharedClock = useCustomAod && s.customLock && s.bridgeClock != null;
 
-            updateClock(s.aodClock, showAod, 0);
-            updateClock(s.lockClock, showLock, 1);
+            updateClock(s.aodClock, showAod && !sharedClock, 0);
+            updateClock(s.lockClock, showLock && !sharedClock, 1);
 
-            // Sample custom host readiness AFTER updateClock
-            boolean aodReady = visibleContent(s.aodClock);
-            boolean lockReady = visibleContent(s.lockClock);
-
-            if (sleeping) {
-                if (useCustomAod && aodReady) {
-                    s.bridgeSleepPending = false;
-                }
+            boolean showBridge;
+            int bridgeMode;
+            if (sharedClock) {
+                s.bridgeSleepPending = false;
+                s.bridgeLockPending = false;
+                showBridge = showAod || showLock;
+                bridgeMode = showLock ? 1 : 0;
+            } else if (sleeping) {
+                if (useCustomAod && visibleContent(s.aodClock)) s.bridgeSleepPending = false;
+                showBridge = s.bridgeSleepPending;
+                bridgeMode = showBridge && !useCustomAod ? 1 : 0;
             } else {
-                if (lockReady) {
-                    s.bridgeLockPending = false;
-                }
-            }
-
-            boolean showBridge = false;
-            int bridgeMode = 0;
-            if (sleeping) {
-                if (s.bridgeSleepPending) {
-                    showBridge = true;
-                    bridgeMode = useCustomAod ? 0 : 1;
-                }
-            } else {
-                if (lockScene && s.bridgeLockPending) {
-                    showBridge = true;
-                    bridgeMode = 1;
-                }
+                if (visibleContent(s.lockClock)) s.bridgeLockPending = false;
+                showBridge = lockScene && s.bridgeLockPending;
+                bridgeMode = showBridge ? 1 : 0;
             }
 
             if (showBridge && s.bridgeClock == null && root instanceof ViewGroup) {
@@ -337,8 +433,10 @@ public final class ViewTreeSweeper {
             }
 
             updateBridgeClock(s, s.bridgeClock, showBridge, bridgeMode);
+            updateSceneWidgets(root, s, sleeping, aodOn && !fullAod, lockScene);
 
-            boolean customReady = showAod ? aodReady : (showLock ? lockReady : false);
+            FlymeClockView visibleClock = sharedClock ? s.bridgeClock : showAod ? s.aodClock : s.lockClock;
+            boolean customReady = (showAod || showLock) && visibleContent(visibleClock);
             if (!sleeping && StateCoordinator.isLinkageAnimating()) {
                 StateCoordinator.onLinkageAnimFinished("awake_policy");
             }
@@ -352,10 +450,20 @@ public final class ViewTreeSweeper {
                     || (sleeping && !s.customAod && StateCoordinator.isLinkageAnimating());
             boolean redrawAod = !hideNativeAod && s.aodClockHidden;
             s.aodClockHidden = hideNativeAod;
-            for (WeakReference<View> ref : s.aodNodes) {
-                View node = ref.get();
-                setHidden(s, node, hideNativeAod);
+            for (WeakReference<View> ref : s.aodSuppression) {
+                setHidden(s, ref.get(), hideNativeAod);
             }
+            FlymeClockView placedClock = showBridge ? s.bridgeClock : showAod ? s.aodClock : showLock ? s.lockClock : null;
+            updateLockNotificationPlacement(root, s, placedClock, showLock, showAod);
+            if (showAod) {
+                updateAodEntrance(root, s, placedClock, sleepEpoch);
+                if (placedClock != null && placedClock.baseContentBoundsIn(root, s.clockBounds, s.infoBounds)) {
+                    s.aodHandoffClock = placedClock;
+                    s.aodHandoffTop = s.clockBounds.top + s.aodContentOffset;
+                    s.aodHandoffScale = placedClock.getScaleY();
+                }
+            }
+            updateAodNotificationPlacement(root, s, showAod ? placedClock : null, sleeping, aodOn && !fullAod);
             if (redrawAod) {
                 for (WeakReference<View> ref : s.nativeDigits) {
                     View digit = ref.get();
@@ -501,6 +609,383 @@ public final class ViewTreeSweeper {
             clock.setAlpha(1f);
             clock.bringToFront();
         }
+    }
+
+    private static boolean aodHostLaidOut(View host) {
+        return host != null && host.isAttachedToWindow() && host.isShown() && host.getHeight() > 0;
+    }
+
+    private static void updateSceneWidgets(View root, RootState state, boolean sleeping,
+                                           boolean aodAllowed, boolean lockScene) {
+        ClockSettings.Config config = null;
+        if (sleeping && aodAllowed && state.aodConfig != null && state.aodConfig.widgets != 0
+                && state.aodWidgetHost != null && aodHostLaidOut(state.aodWidgetHost.get())) {
+            config = state.aodConfig;
+        } else if (!sleeping && lockScene && state.lockConfig != null && state.lockConfig.widgets != 0
+                && state.lockWidgetHost != null && visibleContent(state.lockWidgetHost.get())) {
+            config = state.lockConfig;
+        }
+        Display display = root.getDisplay();
+        if (display == null || display.getDisplayId() != Display.DEFAULT_DISPLAY) config = null;
+        SceneWidgetView row = sleeping ? state.aodWidgets : state.lockWidgets;
+        if (config != null && row == null && root instanceof ViewGroup) {
+            row = attachSceneWidgets((ViewGroup) root);
+            if (sleeping) state.aodWidgets = row;
+            else state.lockWidgets = row;
+        }
+        state.widgets = config == null ? null : row;
+        if (config != null && row != null) {
+            row.show(sleeping, config.widgets, config.enabled, config.offsetY);
+        } else {
+            hideSceneWidgets(row, sleeping);
+        }
+        if (sleeping) {
+            hideSceneWidgets(state.lockWidgets, false);
+            if (state.widgetWakeAt >= 0L && row != null) row.setSceneAlpha(1f);
+            state.widgetWakeAt = -1L;
+            return;
+        }
+        if (!lockScene || !aodAllowed || state.widgetWakeAt < 0L) {
+            hideSceneWidgets(state.aodWidgets, true);
+            if (row != null) row.setSceneAlpha(1f);
+            state.widgetWakeAt = -1L;
+            return;
+        }
+
+        long elapsed = SystemClock.uptimeMillis() - state.widgetWakeAt;
+        long fadeOut = state.widgetWakeAlpha > 0f ? WIDGET_WAKE_FADE_OUT_MS : 0L;
+        if (elapsed < fadeOut) {
+            float alpha = 1f - (float) elapsed / fadeOut;
+            state.aodWidgets.setSceneAlpha(state.widgetWakeAlpha * alpha);
+        } else {
+            hideSceneWidgets(state.aodWidgets, true);
+        }
+        if (state.widgets != null) {
+            float alpha = Math.max(0f, Math.min(1f, (float) (elapsed - fadeOut) / WIDGET_WAKE_FADE_IN_MS));
+            row.setSceneAlpha(alpha);
+        }
+        if (elapsed < fadeOut + WIDGET_WAKE_FADE_IN_MS) root.postInvalidateOnAnimation();
+        else state.widgetWakeAt = -1L;
+    }
+
+    private static SceneWidgetView attachSceneWidgets(ViewGroup root) {
+        try {
+            SceneWidgetView row = new SceneWidgetView(root.getContext(), false);
+            row.setId(View.generateViewId());
+            root.addView(row, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return row;
+        } catch (RuntimeException error) {
+            HookUtils.log("Cannot attach scene widgets", error);
+            return null;
+        }
+    }
+
+    private static void hideSceneWidgets(SceneWidgetView row, boolean aod) {
+        if (row == null) return;
+        row.show(aod, 0, false, 0);
+        row.setSceneAlpha(1f);
+        row.setNotificationPlacement(0f, Float.POSITIVE_INFINITY);
+    }
+
+    private static void clearSceneWidgets(RootState state) {
+        hideSceneWidgets(state.aodWidgets, true);
+        hideSceneWidgets(state.lockWidgets, false);
+        state.widgets = null;
+        state.widgetWakeAt = -1L;
+    }
+
+    static void onLockNotificationTop(View clock, float top) {
+        Display display = clock.getDisplay();
+        if (Looper.myLooper() != Looper.getMainLooper() || display == null
+                || display.getDisplayId() != Display.DEFAULT_DISPLAY) return;
+        View root = clock.getRootView();
+        float previous = LOCK_NOTIFICATION_TOPS.getOrDefault(root, Float.POSITIVE_INFINITY);
+        float next = Float.isFinite(top) && top > 0f ? top : Float.POSITIVE_INFINITY;
+        if (previous == next) return;
+        if (Float.isFinite(next)) LOCK_NOTIFICATION_TOPS.put(root, next);
+        else LOCK_NOTIFICATION_TOPS.remove(root);
+        RootState state = ROOTS.get(root);
+        if (state != null && (state.customLock || state.lockConfig != null && state.lockConfig.widgets != 0)) {
+            root.postInvalidateOnAnimation();
+        }
+    }
+
+    static void onNativeAodFade(View container, long delay, long duration, DoubleUnaryOperator curve) {
+        if (Looper.myLooper() != Looper.getMainLooper() || duration <= 0L || duration > 1500L) return;
+        View root = container.getRootView();
+        RootState state = ROOTS.get(root);
+        if (state == null || !state.customAod) return;
+        state.nativeFadeAt = SystemClock.uptimeMillis();
+        state.nativeFadeEpoch = StateCoordinator.propGetLong(StateCoordinator.PROP_SLEEP_AT, 0);
+        state.nativeFadeDelay = delay;
+        state.nativeFadeDuration = duration;
+        state.nativeFadeCurve = curve;
+        root.postInvalidateOnAnimation();
+    }
+
+    static void onAodNotificationLayout(View host) {
+        View root = host.getRootView();
+        RootState state = ROOTS.get(root);
+        if (state == null || state.aodRescanPending) return;
+        if (!state.customAod && (state.aodConfig == null || state.aodConfig.widgets == 0)) return;
+        state.aodRescanPending = true;
+        root.postOnAnimation(() -> {
+            state.aodRescanPending = false;
+            if (root.isAttachedToWindow()) sweep(root);
+        });
+    }
+
+    /** Leave the native notification subtrees attached to their AOD layout and animation. */
+    private static void updateAodSuppression(View root, RootState state) {
+        Set<View> notifications = new LinkedHashSet<>();
+        Set<View> parents = new LinkedHashSet<>();
+        for (WeakReference<View> ref : state.aodNotifications) {
+            View node = ref.get();
+            if (node == null) continue;
+            notifications.add(node);
+            for (ViewParent parent = node.getParent(); parent instanceof View && parent != root;
+                    parent = parent.getParent()) {
+                parents.add((View) parent);
+            }
+        }
+        Set<View> toHide = new LinkedHashSet<>();
+        for (WeakReference<View> ref : state.aodNodes) {
+            collectAodSuppression(ref.get(), notifications, parents, toHide);
+        }
+        for (WeakReference<View> ref : state.aodSuppression) {
+            View previous = ref.get();
+            if (previous != null && !toHide.contains(previous)) setHidden(state, previous, false);
+        }
+        state.aodSuppression.clear();
+        for (View node : toHide) state.aodSuppression.add(new WeakReference<>(node));
+    }
+
+    private static void collectAodSuppression(View view, Set<View> notifications,
+                                             Set<View> parents, Set<View> toHide) {
+        if (view == null || view instanceof FlymeClockView || notifications.contains(view)) return;
+        if (parents.contains(view) && view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                collectAodSuppression(group.getChildAt(i), notifications, parents, toHide);
+            }
+        } else {
+            toHide.add(view);
+        }
+    }
+
+    private static void updateAodEntrance(View root, RootState state, FlymeClockView clock, long sleepEpoch) {
+        if (state.aodEnteredAt < 0L || clock == null) return;
+        long now = SystemClock.uptimeMillis();
+        long elapsed = now - state.aodEnteredAt;
+        float alpha = 1f;
+        float scale = 1f;
+        float offset = 0f;
+        boolean animating;
+        if (state.desktopEntrance) {
+            boolean nativeTiming = state.nativeFadeAt >= 0L && state.nativeFadeAt >= state.aodEnteredAt - 100L
+                    && (state.nativeFadeEpoch == 0L || state.nativeFadeEpoch == sleepEpoch);
+            if (nativeTiming) {
+                alpha = AodEntranceMotion.fadeProgress(now - state.nativeFadeAt, state.nativeFadeDelay,
+                        state.nativeFadeDuration, state.nativeFadeCurve);
+            } else {
+                alpha = AodEntranceMotion.fadeProgress(elapsed, AodEntranceMotion.DESKTOP_DELAY_MS,
+                        AodEntranceMotion.DESKTOP_FADE_MS, null);
+            }
+            animating = alpha < 1f;
+        } else {
+            if (!Float.isFinite(state.departingClockTop)) {
+                clearAodEntrance(state);
+                return;
+            }
+            // A cold AOD plugin load can block SystemUI for several hundred milliseconds.
+            // Resume the motion when it draws again without spending the entire slide on one frame.
+            state.aodClockElapsed += Math.min(48L, now - state.aodClockFrameAt);
+            state.aodClockFrameAt = now;
+            float progress = AodEntranceMotion.clockProgress(state.aodClockElapsed);
+            animating = progress < 1f;
+            if (animating && clock.baseContentBoundsIn(root, state.clockBounds, state.infoBounds)) {
+                offset = (state.departingClockTop - state.clockBounds.top) * (1f - progress);
+                scale = 1f + (state.departingClockScale - 1f) * (1f - progress);
+            }
+        }
+
+        if (!animating) {
+            clearAodEntrance(state);
+            return;
+        }
+        state.aodEntranceClock = clock;
+        state.aodContentOffset = offset;
+        if (clock.getTransitionAlpha() != alpha) clock.setTransitionAlpha(alpha);
+        clock.setNotificationPlacement(offset, scale);
+        if (state.widgets != null) {
+            state.widgets.setSceneAlpha(alpha);
+            state.widgets.setNotificationPlacement(offset, Float.POSITIVE_INFINITY);
+        }
+        root.postInvalidateOnAnimation();
+    }
+
+    private static void clearAodEntrance(RootState state) {
+        if (state.aodEntranceClock != null) {
+            state.aodEntranceClock.setTransitionAlpha(1f);
+            state.aodEntranceClock.setNotificationPlacement(0f, 1f);
+            if (state.aodWidgets != null && state.widgetWakeAt < 0L) {
+                state.aodWidgets.setSceneAlpha(1f);
+                state.aodWidgets.setNotificationPlacement(0f, Float.POSITIVE_INFINITY);
+            }
+            state.aodEntranceClock = null;
+        }
+        state.aodEnteredAt = -1L;
+        state.aodContentOffset = 0f;
+        state.departingClockTop = Float.NaN;
+        state.departingClockScale = 1f;
+    }
+
+    private static void updateAodNotificationPlacement(View root, RootState state, FlymeClockView clock,
+                                               boolean sleeping, boolean aodAllowed) {
+        boolean ownsAnchor = state.customAod || state.aodConfig != null && state.aodConfig.widgets != 0;
+        if (aodAllowed && ownsAnchor) {
+            if (sleeping && (!state.aodIconRows.isEmpty() || !state.aodFocusRows.isEmpty())) {
+                float bottom = state.widgets == null ? Float.NEGATIVE_INFINITY : state.widgets.baseRowBottom();
+                if (Float.isFinite(bottom)) bottom += state.aodContentOffset;
+                else if (clock != null) bottom = clock.infoBottomIn(root);
+                if (Float.isFinite(bottom) && bottom > 0f) {
+                    state.aodNotificationPlacement.place(root, state.aodFocusRows, state.aodIconRows, bottom);
+                    return;
+                }
+            }
+            state.aodNotificationPlacement.holdUntilHidden(root);
+        } else {
+            state.aodNotificationPlacement.restore();
+        }
+    }
+
+    private static void updateLockNotificationPlacement(View root, RootState state, FlymeClockView clock,
+                                                        boolean showLock, boolean showAod) {
+        SceneWidgetView widgets = state.widgets;
+        float boundary = LOCK_NOTIFICATION_TOPS.getOrDefault(root, Float.POSITIVE_INFINITY);
+        float notificationTop = boundary <= root.getHeight() ? boundary : Float.POSITIVE_INFINITY;
+        if (!showLock || clock == null) {
+            resetNotificationPlacement(state);
+            if (widgets != null) {
+                float infoBottom = 0f;
+                if (clock != null) {
+                    if (showAod && clock.baseContentBoundsIn(root, state.clockBounds, state.infoBounds)) {
+                        infoBottom = (float) Math.ceil(state.infoBounds.bottom - widgets.getTop());
+                    } else {
+                        infoBottom = clock.infoBottomIn(widgets);
+                    }
+                }
+                widgets.setClockInfoBottom(infoBottom);
+                if (widgets == state.lockWidgets) widgets.setNotificationPlacement(0f, notificationTop);
+            }
+            return;
+        }
+        if (!clock.baseContentBoundsIn(root, state.clockBounds, state.infoBounds)) return;
+        if (widgets != null) {
+            widgets.setClockInfoBottom((float) Math.ceil(state.infoBounds.bottom - widgets.getTop()));
+        }
+
+        long now = SystemClock.uptimeMillis();
+        if (state.placedClock != clock) {
+            float outgoingTop = state.aodHandoffClock == clock ? state.aodHandoffTop : Float.NaN;
+            float outgoingScale = state.aodHandoffScale;
+            resetNotificationPlacement(state);
+            state.placedClock = clock;
+            if (Float.isFinite(outgoingTop)) {
+                state.wakeAodTop = state.wakeFromTop = state.lastLockClockTop = outgoingTop;
+                state.wakeFromScale = state.lastLockClockScale = outgoingScale;
+                state.wakeEnteredAt = now;
+            }
+        }
+
+        float density = root.getResources().getDisplayMetrics().density;
+        WindowInsets insets = root.getRootWindowInsets();
+        int statusBottom = insets == null ? 0 : insets.getStableInsetTop();
+        View face = state.keyguardFaceView == null ? null : state.keyguardFaceView.get();
+        if (face != null && face.isShown() && face.getGlobalVisibleRect(state.faceBounds)
+                && state.faceBounds.bottom <= root.getHeight() / 3) {
+            statusBottom = Math.max(statusBottom, state.faceBounds.bottom);
+        }
+        float safeTop = statusBottom + 8f * density;
+        float safeBottom = notificationTop > safeTop ? notificationTop - 8f * density : Float.POSITIVE_INFINITY;
+        float widgetTop = widgets == null ? Float.NEGATIVE_INFINITY : widgets.baseRowTop();
+        float widgetBottom = widgets == null ? Float.NEGATIVE_INFINITY : widgets.baseRowBottom();
+        boolean hasNotificationBoundary = Float.isFinite(safeBottom);
+        boolean capForNotification = hasNotificationBoundary && Float.isFinite(state.wakeAodTop)
+                && state.clockBounds.top > state.wakeAodTop;
+        float capOffset = capForNotification
+                ? Math.min(0f, Math.max(safeTop, state.wakeAodTop) - state.clockBounds.top) : 0f;
+        ClockNotificationAvoidance placement = state.placement;
+        placement.fit(state.clockBounds.top + capOffset, state.clockBounds.bottom + capOffset,
+                widgetBottom + capOffset, safeTop, safeBottom);
+
+        float targetOffset = capOffset + placement.offset;
+        float offset = targetOffset;
+        float scale = placement.scale;
+        if (Float.isFinite(state.wakeAodTop)) {
+            if (state.wakeCappedByNotification != capForNotification) {
+                state.wakeFromTop = state.lastLockClockTop;
+                state.wakeFromScale = state.lastLockClockScale;
+                state.handoffTravelDp = 0f;
+                state.wakeCappedByNotification = capForNotification;
+            }
+            float fromOffset = state.wakeFromTop - state.clockBounds.top;
+            boolean waitForLayout = state.handoffTravelDp == 0f && (clock.isLayoutRequested()
+                    || (!hasNotificationBoundary && targetOffset > fromOffset
+                    && now - state.wakeEnteredAt < WAKE_NOTIFICATION_LAYOUT_MS));
+            if (!waitForLayout && state.handoffTravelDp == 0f) {
+                float delta = targetOffset - fromOffset;
+                float bottomDelta = delta + state.clockBounds.height() * (scale - state.wakeFromScale);
+                state.handoffTravelDp = Math.max(Math.abs(delta), Math.abs(bottomDelta)) / density;
+                state.wakeMotionFrameAt = now;
+                state.wakeMotionElapsed = 0L;
+            }
+            if (state.handoffTravelDp > 0f) {
+                // During wake SystemUI can miss several frames while it lays out keyguard.
+                state.wakeMotionElapsed += Math.min(WAKE_MAX_FRAME_ADVANCE_MS, now - state.wakeMotionFrameAt);
+                state.wakeMotionFrameAt = now;
+            }
+            float blend = waitForLayout ? 0f : state.handoffTravelDp == 0f ? 1f
+                    : ClockNotificationAvoidance.wakeProgress(state.wakeMotionElapsed, state.handoffTravelDp);
+            if (blend < 1f) {
+                offset = fromOffset + (targetOffset - fromOffset) * blend;
+                scale = state.wakeFromScale + (scale - state.wakeFromScale) * blend;
+                root.postInvalidateOnAnimation();
+            }
+        }
+        clock.setNotificationPlacement(offset, scale);
+        state.lastLockClockTop = state.clockBounds.top + offset;
+        state.lastLockClockScale = scale;
+        int widgetCoverage = widgetBottom + offset <= notificationTop ? 0
+                : widgetTop + offset < notificationTop ? 1 : 2;
+        if (widgets != null) widgets.setNotificationPlacement(offset, notificationTop);
+
+        boolean active = targetOffset != 0f || placement.scale != 1f || widgetCoverage > 0;
+        if (state.placementActive != active || state.widgetCoverage != widgetCoverage) {
+            float widgetVisibleHeight = widgets == null || !Float.isFinite(widgetTop) ? 0f
+                    : Math.max(0f, Math.min(widgetBottom + offset, notificationTop) - widgetTop - offset);
+            HookUtils.log("Clock notification avoidance: mode=1 boundary=" + boundary
+                    + " offset=" + targetOffset + " scale=" + placement.scale
+                    + " widgetVisibleHeight=" + widgetVisibleHeight);
+        }
+        state.placementActive = active;
+        state.widgetCoverage = widgetCoverage;
+    }
+
+    private static void resetNotificationPlacement(RootState state) {
+        if (state.placedClock != null) {
+            state.placedClock.setNotificationPlacement(0f, 1f);
+            if (state.lockWidgets != null) state.lockWidgets.setNotificationPlacement(0f, Float.POSITIVE_INFINITY);
+            state.placedClock = null;
+        }
+        state.aodHandoffClock = null;
+        state.aodHandoffTop = Float.NaN;
+        state.wakeAodTop = Float.NaN;
+        state.handoffTravelDp = 0f;
+        state.wakeCappedByNotification = false;
+        state.placementActive = false;
+        state.widgetCoverage = 0;
     }
 
     private static void updateBridgeClock(RootState s, FlymeClockView clock, boolean visible, int mode) {
@@ -806,6 +1291,12 @@ public final class ViewTreeSweeper {
             return;
         }
         AodHostBackgroundTracker.restoreForRoot(prevRoot, "root_replaced");
+        RootState state = ROOTS.get(prevRoot);
+        if (state != null) {
+            state.aodNotificationPlacement.restore();
+            clearSceneWidgets(state);
+            clearAodEntrance(state);
+        }
     }
 
     public static void onAodHostAttached(final View host) {
@@ -901,7 +1392,8 @@ public final class ViewTreeSweeper {
         boolean suppress = AodHostBackgroundTracker.shouldSuppressAodHostBg(
                 lockOwned, aodEnabled, fullScreenAod, sleeping);
         if (!suppress) {
-            AodHostBackgroundTracker.restoreAll(reason);
+            AodHostBackgroundTracker.reconcileCachedHosts(
+                    root, null, false, reason, lockOwned, aodEnabled, fullScreenAod, sleeping);
             return;
         }
         if (root == null) return;
@@ -951,6 +1443,11 @@ public final class ViewTreeSweeper {
                 public void onViewDetachedFromWindow(View v) {
                     AodHostBackgroundTracker.restoreForRoot(v, "root_detach");
                     RootState s = ROOTS.get(v);
+                    if (s != null) {
+                        s.aodNotificationPlacement.restore();
+                        clearSceneWidgets(s);
+                        clearAodEntrance(s);
+                    }
                     if (s != null && s.preDrawListener != null && s.preDrawRegistered) {
                         try {
                             v.getViewTreeObserver().removeOnPreDrawListener(s.preDrawListener);

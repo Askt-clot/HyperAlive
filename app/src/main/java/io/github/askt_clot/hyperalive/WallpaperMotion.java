@@ -1,7 +1,3 @@
-/*
- * Contains code adapted from OpenAlive (org.aliveclean.WallpaperMotion).
- * Upstream attribution and applicable license: THIRD_PARTY_NOTICES.md.
- */
 package io.github.askt_clot.hyperalive;
 
 interface WallpaperMotion {
@@ -12,5 +8,6 @@ interface WallpaperMotion {
     default void pause(boolean freezeScene) { pause(); }
     default void advanceScene(long nowNanos) {}
     default void finishScene() {}
+    default boolean sceneTransitionRunning() { return false; }
     boolean active();
 }

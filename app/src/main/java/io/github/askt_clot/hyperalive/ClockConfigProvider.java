@@ -4,6 +4,7 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
 
 /**
@@ -22,6 +23,22 @@ public class ClockConfigProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
+        if (SceneWidgetData.GET_STEPS.equals(method)) {
+            String caller = getCallingPackage();
+            if (!"com.android.systemui".equals(caller) && !"com.miui.aod".equals(caller)) return null;
+            int aodWidgets = ClockSettings.getAodDirect(getContext()).widgets;
+            int lockWidgets = ClockSettings.getLockDirect(getContext()).widgets;
+            if (!SceneWidgets.contains(aodWidgets, SceneWidgets.Item.STEPS)
+                    && !SceneWidgets.contains(lockWidgets, SceneWidgets.Item.STEPS)) return null;
+            long identity = Binder.clearCallingIdentity();
+            try {
+                Bundle result = new Bundle();
+                result.putInt(SceneWidgetData.KEY_STEPS, SceneWidgetData.readLocalSteps(getContext()));
+                return result;
+            } finally {
+                Binder.restoreCallingIdentity(identity);
+            }
+        }
         if ("getConfig".equals(method)) {
             PhotoDraftStore.awaitStartupRecoveryIfNonMainThread(getContext());
             ClockSettings.Config aod = ClockSettings.getAodDirect(getContext());
@@ -37,6 +54,7 @@ public class ClockConfigProvider extends ContentProvider {
             b.putInt(ClockSettings.KEY_AOD_WEIGHT, aod.weight);
             b.putInt(ClockSettings.KEY_AOD_OFFSET_Y, aod.offsetY);
             b.putBoolean(ClockSettings.KEY_AOD_SHOW_LUNAR, aod.showLunar);
+            b.putInt(ClockSettings.KEY_AOD_WIDGETS, aod.widgets);
 
             // 锁屏独立配置
             b.putBoolean(ClockSettings.KEY_LOCK_CLOCK_ENABLED, lock.enabled);
@@ -46,6 +64,7 @@ public class ClockConfigProvider extends ContentProvider {
             b.putInt(ClockSettings.KEY_LOCK_WEIGHT, lock.weight);
             b.putInt(ClockSettings.KEY_LOCK_OFFSET_Y, lock.offsetY);
             b.putBoolean(ClockSettings.KEY_LOCK_SHOW_LUNAR, lock.showLunar);
+            b.putInt(ClockSettings.KEY_LOCK_WIDGETS, lock.widgets);
 
             // 旧版/通用兼容键（默认取 AOD）
             b.putBoolean(ClockSettings.KEY_CLOCK_ENABLED, aod.enabled);

@@ -6,4 +6,7 @@
     <string name="wallpaper_name">启航</string>
     <string name="wallpaper_desc">魅族「启航」熄屏效果（圆形透镜）</string>
     <string name="wallpaper_author">HyperAlive</string>
+    <string name="scene_widget_add">＋ 添加小组件</string>
+    <string name="scene_widget_add_description">添加小组件</string>
+    <string name="scene_widget_manage">管理小组件</string>
 </resources>

@@ -11,6 +11,7 @@ import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
@@ -24,6 +25,8 @@ public final class WallpaperPreviewProvider extends ContentProvider {
     public static final String AUTHORITY = "io.github.askt_clot.hyperalive.wallpaperpreview";
     public static final String DISPLAY_PREVIEW_PATH = "preview";
     public static final String DYNAMIC_PREVIEW_PATH = "dynamic-preview";
+    public static final String METHOD_OWNS_SLOT = "ownsSlot";
+    public static final String KEY_OWNED = "owned";
     public static final String THEME_MANAGER = "com.android.thememanager";
     public static final String AOD_EDITOR = "com.miui.aod";
 
@@ -33,6 +36,17 @@ public final class WallpaperPreviewProvider extends ContentProvider {
             PhotoDraftStore.triggerStartupRecoveryAsync(ctx);
         }
         return true;
+    }
+
+    @Override public Bundle call(String method, String slot, Bundle extras) {
+        if (!METHOD_OWNS_SLOT.equals(method)) return super.call(method, slot, extras);
+        Context context = getContext();
+        if (context == null || !isSystemEditor(context, getCallingPackage())) return null;
+        if (!"home".equals(slot) && !"lock".equals(slot)) return null;
+
+        Bundle result = new Bundle();
+        result.putBoolean(KEY_OWNED, getOwnedWallpaper(context, "home".equals(slot)) != null);
+        return result;
     }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
